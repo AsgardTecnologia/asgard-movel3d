@@ -92,6 +92,46 @@ html.totem {
   }
 }
 
+/* Mão da dica de gestos: arrasta para os lados (olhar em volta). */
+@keyframes arrastar {
+  0%,
+  100% {
+    transform: translateX(-130%) rotate(-8deg);
+  }
+  50% {
+    transform: translateX(30%) rotate(8deg);
+  }
+}
+
+/* Modo óculos de pé: o celular "deita" na animação. */
+@keyframes deitar {
+  0%,
+  25% {
+    transform: rotate(0deg);
+  }
+  60%,
+  100% {
+    transform: rotate(-90deg);
+  }
+}
+
+/* Anel no joystick, na primeira visita. */
+@keyframes anel {
+  0% {
+    box-shadow: 0 0 0 0 rgb(255 255 255 / 0.6);
+  }
+  100% {
+    box-shadow: 0 0 0 26px rgb(255 255 255 / 0);
+  }
+}
+
+@utility sem-barra {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @utility animar-surgir {
   animation: surgir 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
@@ -109,4 +149,13 @@ html.totem {
 
 model-viewer[ar-status="session-started"] .so-ra {
   display: flex;
+}
+
+/* Bellver no celular: o desfoque por trás dos painéis é refeito a cada quadro do 3D e trava o Android.
+   Sem ele, os painéis ficam um pouco mais escuros para continuar legíveis. */
+@media (pointer: coarse) {
+  .bellver [class*='backdrop-blur'] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }

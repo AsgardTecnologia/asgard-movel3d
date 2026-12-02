@@ -25,6 +25,7 @@ import {
   Voltar,
 } from '../components/Icones'
 import { ProvadorRA } from '../components/ProvadorRA'
+import { RAAmbiente } from '../components/RAAmbiente'
 import { SeletorCores } from '../components/SeletorCores'
 import { ambientesProntos, buscarPronto, type AmbientePronto } from '../data/ambientesProntos'
 import { buscarMovel, moveis, type Movel } from '../data/moveis'
@@ -85,31 +86,53 @@ import {
   type TipoPapel,
 } from '../lib/ambiente'
 import { CenaAmbiente, type Modo } from '../lib/cena3d'
-import { miniaturaPeca } from '../lib/pecas3d'
+import { miniaturaGuardada, miniaturaPeca } from '../lib/pecas3d'
 import { miniaturaPapel } from '../lib/texturasParede'
 import { miniaturaPiso } from '../lib/texturasPiso'
+import { decodificarProjeto } from '../lib/ambienteRA'
 import { totem } from '../lib/totem'
 import { hrefAmbiente } from '../router'
 
 // No celular deitado, o mínimo cede para a cena caber na tela.
 const altura = 'h-[62svh] min-h-[min(440px,85svh)] lg:h-[calc(100svh-150px)] lg:min-h-[620px] totem-v:h-[46svh] totem-v:min-h-0 totem-h:h-[calc(100svh-140px)] totem-h:min-h-0'
 
-export function Ambiente({ pronto, foto }: { pronto?: string; foto?: boolean }) {
+export function Ambiente({ pronto, foto, projeto, ra }: { pronto?: string; foto?: boolean; projeto?: string; ra?: number }) {
   const ambiente = useAmbiente()
-  const [confirmar, setConfirmar] = useState<AmbientePronto | null>(null)
+  const [confirmar, setConfirmar] = useState<{ nome: string; abrir: () => void } | null>(null)
+  const [linkQuebrado, setLinkQuebrado] = useState(false)
 
   // Link direto para um ambiente pronto (#/ambiente/sala): abre, pedindo confirmação se houver trabalho feito.
   useEffect(() => {
     const p = pronto && !foto ? buscarPronto(pronto) : undefined
     if (!p) return
-    if (temConteudo(lerAmbiente()) && lerAmbiente().nome !== p.nome) setConfirmar(p)
+    if (temConteudo(lerAmbiente()) && lerAmbiente().nome !== p.nome) setConfirmar({ nome: p.nome, abrir: () => abrirPronto(p) })
     else abrirPronto(p)
     history.replaceState(null, '', hrefAmbiente)
   }, [pronto, foto])
 
+  // Ambiente montado vindo pelo QR code (#/ambiente?projeto=...&ra=1): abre e já mostra a janela da RA.
+  useEffect(() => {
+    if (!projeto) return
+    let vivo = true
+    history.replaceState(null, '', hrefAmbiente)
+    decodificarProjeto(projeto).then((p) => {
+      if (!vivo) return
+      if (!p) return setLinkQuebrado(true)
+      const abrir = () => {
+        abrirPronto(p, '3d')
+        pedidoRA.definir((ra ?? 1) - 1)
+      }
+      if (temConteudo(lerAmbiente())) setConfirmar({ nome: p.nome ?? 'o ambiente do QR code', abrir })
+      else abrir()
+    })
+    return () => {
+      vivo = false
+    }
+  }, [projeto, ra])
+
   if (foto && pronto) return <FotoPronto id={pronto} casinha={location.hash.endsWith('/cima')} />
 
-  const escolher = (p: AmbientePronto) => (temConteudo(ambiente) ? setConfirmar(p) : abrirPronto(p))
+  const escolher = (p: AmbientePronto) => (temConteudo(ambiente) ? setConfirmar({ nome: p.nome, abrir: () => abrirPronto(p) }) : abrirPronto(p))
 
   return (
     <>
@@ -121,9 +144,18 @@ export function Ambiente({ pronto, foto }: { pronto?: string; foto?: boolean }) 
           acao="Abrir ambiente"
           onCancelar={() => setConfirmar(null)}
           onConfirmar={() => {
-            abrirPronto(confirmar)
+            confirmar.abrir()
             setConfirmar(null)
           }}
+        />
+      )}
+      {linkQuebrado && (
+        <Confirmacao
+          titulo="Não deu para abrir este ambiente"
+          texto="O link do QR code veio incompleto. Gere o QR code de novo no computador e aponte a câmera mais de perto."
+          acao="Entendi"
+          onCancelar={() => setLinkQuebrado(false)}
+          onConfirmar={() => setLinkQuebrado(false)}
         />
       )}
     </>
@@ -133,8 +165,8 @@ export function Ambiente({ pronto, foto }: { pronto?: string; foto?: boolean }) 
 /** Ambiente pronto abre na vista de dentro, como quem entra nele; o resto começa de cima. */
 let modoInicial: Modo = '3d'
 
-const abrirPronto = (p: AmbientePronto) => {
-  modoInicial = p.planta.fachada ? '3d' : 'dentro'
+const abrirPronto = (p: Parameters<typeof carregarAmbiente>[0], modo?: Modo) => {
+  modoInicial = modo ?? (p.planta.fachada ? '3d' : 'dentro')
   selecionar(null)
   definirPainel({ aba: 'itens', parede: 0 })
   carregarAmbiente(p)
@@ -344,6 +376,20 @@ function Editor({ ambiente }: { ambiente: Estado }) {
   }, [geo])
   const [catalogo, setCatalogo] = useState(false)
   const planta = ambiente.etapa === 'planta'
+
+  // Ctrl+Z (⌘Z no Mac) desfaz a última alteração da etapa aberta: planta ou 3D.
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return
+      // Em campo de texto, o Ctrl+Z é o do próprio campo.
+      if ((e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
+      e.preventDefault()
+      const etapa = ambiente.etapa === 'planta' ? 'planta' : '3d'
+      if (podeDesfazer(etapa)) desfazer(etapa)
+    }
+    window.addEventListener('keydown', tecla)
+    return () => window.removeEventListener('keydown', tecla)
+  }, [ambiente.etapa])
 
   return (
     <section className="px-3 pt-2 pb-10 md:px-5 totem:pb-4">
@@ -567,6 +613,9 @@ function observavel<T>(inicial: T) {
     },
   }
 }
+
+/** Pedido para abrir a janela da RA assim que o ambiente carregar (vindo do QR code): o andar, de 0. */
+const pedidoRA = observavel<number | null>(null)
 
 const selecao = observavel<string | null>(null)
 const selecionar = selecao.definir
@@ -1019,7 +1068,8 @@ function Passo({ rotulo, valor, onMudar, passo = 10 }: { rotulo: string; valor: 
 
 // --- Aba: itens ----------------------------------------------------------------------
 
-type Info = { nome: string; imagem: string; movel?: Movel; peca?: Peca }
+/** `imagem`: foto do móvel da loja; as peças de ambientação têm miniatura gerada em 3D (ver `Miniatura`). */
+type Info = { nome: string; imagem?: string; movel?: Movel; peca?: Peca }
 
 function infoItem(item: Item): Info | null {
   const movel = buscarMovel(item.slug)
@@ -1028,7 +1078,51 @@ function infoItem(item: Item): Info | null {
     return { nome: movel.nome, imagem: cor.imagem ?? movel.imagem, movel }
   }
   const peca = buscarPeca(item.slug)
-  return peca ? { nome: peca.nome, imagem: miniaturaPeca(peca.slug), peca } : null
+  return peca ? { nome: peca.nome, peca } : null
+}
+
+/**
+ * Miniaturas das peças: cada uma é uma renderização 3D (e a primeira compila shaders), então são geradas
+ * uma por vez, depois de a página aparecer, em vez de todas juntas travando a primeira pintura.
+ */
+const filaMiniaturas: (() => Promise<void>)[] = []
+let filaRodando = false
+/** Enquanto um ambiente carrega, as miniaturas esperam (para não disputar a compilação de shaders com ele). */
+let cenaCarregando: Promise<unknown> = Promise.resolve()
+let liberarMiniaturas = () => {}
+function agendarMiniatura(gerar: () => Promise<void>) {
+  filaMiniaturas.push(gerar)
+  if (filaRodando) return
+  filaRodando = true
+  const proxima = async () => {
+    await cenaCarregando
+    const g = filaMiniaturas.shift()
+    if (!g) {
+      filaRodando = false
+      return
+    }
+    await g().catch(() => {})
+    setTimeout(proxima, 30)
+  }
+  requestAnimationFrame(() => setTimeout(proxima, 0))
+}
+
+function Miniatura({ src, peca, className }: { src?: string; peca?: string; className: string }) {
+  const [gerada, setGerada] = useState(() => (peca ? miniaturaGuardada(peca) : undefined))
+  useEffect(() => {
+    if (src || !peca || gerada) return
+    let vivo = true
+    agendarMiniatura(async () => {
+      if (!vivo) return
+      const url = await miniaturaPeca(peca)
+      if (vivo) setGerada(url)
+    })
+    return () => {
+      vivo = false
+    }
+  }, [src, peca, gerada])
+  const url = src ?? gerada
+  return url ? <img src={url} alt="" className={className} /> : <span className={`${className} animate-pulse`} />
 }
 
 function AbaItens({ ambiente }: { ambiente: Estado }) {
@@ -1070,7 +1164,7 @@ function CartaoItem({ item, indice, aberto, situacao }: { item: Item; indice: nu
   return (
     <li ref={ref} className={`overflow-hidden rounded-[20px] bg-linho transition ${aberto ? 'ring-2 ring-terracota' : 'ring-1 ring-tinta/5'}`}>
       <button type="button" onClick={() => selecionar(aberto ? null : item.id)} className="flex w-full cursor-pointer items-center gap-3 p-3 text-left">
-        <img src={info.imagem} alt="" className="size-14 shrink-0 rounded-xl bg-estudio object-cover" />
+        <Miniatura src={info.imagem} peca={peca?.slug} className="size-14 shrink-0 rounded-xl bg-estudio object-cover" />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-display text-xl leading-tight">{info.nome}</span>
           <span className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-pedra">
@@ -1206,7 +1300,7 @@ function BotaoAcao({ onClick, ativo, children }: { onClick: () => void; ativo?: 
 // --- Catálogo dentro do editor -----------------------------------------------------
 
 type Filtro = 'loja' | CategoriaPeca
-type Opcao = { slug: string; nome: string; grupo: Filtro; imagem: () => string; detalhe: string; adicionar: () => string }
+type Opcao = { slug: string; nome: string; grupo: Filtro; imagem?: string; peca?: string; detalhe: string; adicionar: () => string }
 
 const opcoesCatalogo: Opcao[] = [
   ...moveis
@@ -1215,7 +1309,7 @@ const opcoesCatalogo: Opcao[] = [
       slug: m.slug,
       nome: m.nome,
       grupo: 'loja' as Filtro,
-      imagem: () => m.imagem,
+      imagem: m.imagem,
       detalhe: m.categoria,
       adicionar: () => adicionarItem(m.slug, 0),
     })),
@@ -1223,7 +1317,7 @@ const opcoesCatalogo: Opcao[] = [
     slug: p.slug,
     nome: p.nome,
     grupo: p.categoria as Filtro,
-    imagem: () => miniaturaPeca(p.slug),
+    peca: p.slug,
     detalhe: `${p.medidas.l} × ${p.medidas.p} cm`,
     adicionar: () => adicionarPeca(p.slug, { ...p.medidas }, coresPadrao(p), p.elevacao),
   })),
@@ -1301,7 +1395,7 @@ function Catalogo({ onFechar }: { onFechar: () => void }) {
                   className="group w-full cursor-pointer overflow-hidden rounded-[18px] bg-linho text-left ring-1 ring-tinta/5 transition hover:ring-terracota"
                 >
                   <span className="relative block aspect-square bg-estudio">
-                    <img src={o.imagem()} alt="" loading="lazy" className="absolute inset-0 size-full object-contain p-2" />
+                    <Miniatura src={o.imagem} peca={o.peca} className="absolute inset-0 size-full object-contain p-2" />
                     <span className="absolute right-2 bottom-2 grid size-8 place-items-center rounded-full bg-linho text-terracota shadow transition group-hover:bg-terracota group-hover:text-linho">
                       <Mais />
                     </span>
@@ -1334,65 +1428,112 @@ function Cena3D({ ambiente }: { ambiente: Estado }) {
     }
   })
   const [areaUso, setAreaUso] = useState(false)
+  /** Janela da RA aberta, no andar escolhido (undefined: a janela pergunta, se houver mais de um). */
+  const [ra, setRa] = useState<{ andar?: number } | null>(null)
+  const pedido = pedidoRA.usar()
   const selecionado = useSelecao()
   const { aba, parede } = usePainel()
 
+  /** A cena, depois de criada (os efeitos abaixo aplicam o estado nela assim que ela existe). */
+  const [c3d, setC3d] = useState<CenaAmbiente | null>(null)
+  /** Tela de "Carregando ambiente" até tudo estar pronto; `saindo` faz o fade antes de tirá-la. */
+  const [carregando, setCarregando] = useState<'sim' | 'saindo' | 'nao'>('sim')
+
   useEffect(() => {
-    const c = new CenaAmbiente(container.current!, rotulo.current, {
-      aoSelecionar: (id) => {
-        selecionar(id)
-        if (id) definirPainel({ aba: 'itens' })
-      },
-      aoMover: (mudancas) => atualizarItens(mudancas),
-      aoPosicionar: (id, x, y) => atualizarItem(id, { x, y }, false),
-      aoSituacoes: situacoes.definir,
-      aoTocarParede: (p) => definirPainel({ aba: painel.ler().aba === 'aberturas' ? 'aberturas' : 'paredes', parede: p }),
-      aoTocarPiso: () => definirPainel({ aba: 'piso' }),
+    // Segura as miniaturas do painel até o ambiente terminar de carregar (este efeito roda antes dos do painel).
+    cenaCarregando = new Promise<void>((r) => (liberarMiniaturas = r))
+    let c: CenaAmbiente | null = null
+    // Montar a cena trava a página por um instante (texturas, peças, shaders): espera a tela de
+    // carregamento aparecer primeiro, para a pessoa ver o aviso em vez de uma página parada.
+    let quadro = requestAnimationFrame(() => {
+      quadro = requestAnimationFrame(() => {
+        c = new CenaAmbiente(container.current!, rotulo.current, {
+          aoSelecionar: (id) => {
+            selecionar(id)
+            if (id) definirPainel({ aba: 'itens' })
+          },
+          aoMover: (mudancas) => atualizarItens(mudancas),
+          aoPosicionar: (id, x, y) => atualizarItem(id, { x, y }, false),
+          aoSituacoes: situacoes.definir,
+          aoTocarParede: (p) => definirPainel({ aba: painel.ler().aba === 'aberturas' ? 'aberturas' : 'paredes', parede: p }),
+          aoTocarPiso: () => definirPainel({ aba: 'piso' }),
+        })
+        cena.current = c
+        // Só em desenvolvimento: a cena fica no console (e para os scripts de conferência da RA).
+        if (import.meta.env.DEV) Object.assign(window, { __cenaAmbiente: c })
+        setC3d(c)
+      })
     })
-    cena.current = c
     return () => {
-      c.destruir()
+      liberarMiniaturas()
+      cancelAnimationFrame(quadro)
+      c?.destruir()
       cena.current = null
     }
   }, [])
 
+  // Com o estado já aplicado na cena, espera tudo carregar (com um limite, para nunca prender a pessoa).
   useEffect(() => {
-    cena.current?.definirAcabamento(ambiente.acabamento)
-  }, [ambiente.acabamento])
+    if (!c3d) return
+    let vivo = true
+    const limite = new Promise((r) => setTimeout(r, 25000))
+    Promise.race([c3d.carregado(), limite]).then(() => {
+      liberarMiniaturas()
+      if (!vivo) return
+      c3d.exibir()
+      setCarregando('saindo')
+      setTimeout(() => vivo && setCarregando('nao'), 400)
+    })
+    return () => {
+      vivo = false
+    }
+  }, [c3d])
 
   useEffect(() => {
-    cena.current?.definirPlanta(ambiente.planta)
-  }, [ambiente.planta])
+    c3d?.definirAcabamento(ambiente.acabamento)
+  }, [c3d, ambiente.acabamento])
+
+  useEffect(() => {
+    c3d?.definirPlanta(ambiente.planta)
+  }, [c3d, ambiente.planta])
 
   const destaque = aba === 'aberturas' || (aba === 'paredes' && ambiente.acabamento.porParede) ? parede : null
   useEffect(() => {
-    cena.current?.destacarParede(destaque)
-  }, [destaque])
+    c3d?.destacarParede(destaque)
+  }, [c3d, destaque])
 
   useEffect(() => {
-    cena.current?.definirItens(ambiente.itens)
-  }, [ambiente.itens])
+    c3d?.definirItens(ambiente.itens)
+  }, [c3d, ambiente.itens])
 
   useEffect(() => {
-    cena.current?.selecionar(selecionado)
-  }, [selecionado])
+    c3d?.selecionar(selecionado)
+  }, [c3d, selecionado])
 
   useEffect(() => {
-    cena.current?.definirModo(modo)
-  }, [modo])
+    c3d?.definirModo(modo)
+  }, [c3d, modo])
 
   useEffect(() => {
-    cena.current?.travarMoveis(travado)
+    c3d?.travarMoveis(travado)
     try {
       localStorage.setItem('moveis-travados', travado ? '1' : '0')
     } catch {
       // Sem armazenamento (aba anônima): vale só nesta visita.
     }
-  }, [travado])
+  }, [c3d, travado])
 
   useEffect(() => {
-    cena.current?.definirAreaUso(areaUso)
-  }, [areaUso])
+    c3d?.definirAreaUso(areaUso)
+  }, [c3d, areaUso])
+
+  // Veio pelo QR code: com o ambiente carregado, a janela da RA abre sozinha no andar pedido. (A RA em si
+  // só abre com um toque da pessoa no botão: o navegador não deixa abrir a câmera sozinho.)
+  const janelaRA = ra ?? (pedido != null && carregando === 'nao' ? { andar: pedido } : null)
+  const fecharRA = () => {
+    setRa(null)
+    pedidoRA.definir(null)
+  }
 
   const fotografar = () => {
     const url = cena.current?.capturar()
@@ -1468,9 +1609,38 @@ function Cena3D({ ambiente }: { ambiente: Estado }) {
         >
           <Olho /> Área de uso {AREA_USO} cm
         </button>
+        <button
+          type="button"
+          onClick={() => setRa({})}
+          disabled={!c3d}
+          className="botao cursor-pointer bg-terracota px-4 py-2 text-xs text-linho shadow-sm hover:bg-terracota-escuro disabled:opacity-60"
+        >
+          <Cubo className="size-4" /> Ver no meu espaço (RA)
+        </button>
       </div>
 
+      {janelaRA && c3d && <RAAmbiente cena={c3d} ambiente={ambiente} andar={janelaRA.andar} aoFechar={fecharRA} />}
+
       {modo === 'dentro' && <Direcional cena={cena} />}
+
+      {carregando !== 'nao' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`absolute inset-0 z-20 grid place-items-center bg-estudio transition-opacity duration-400 ${
+            carregando === 'saindo' ? 'pointer-events-none opacity-0' : 'opacity-100'
+          }`}
+        >
+          <div className="flex flex-col items-center px-6 text-center">
+            {/* Gira pelo compositor (transform): continua girando mesmo enquanto a cena é montada. */}
+            <span className="size-12 animate-spin rounded-full border-[3px] border-tinta/10 border-t-terracota" />
+            <p className="mt-5 font-display text-[26px] leading-tight sm:text-[30px]">Carregando ambiente…</p>
+            <p className="mt-2 text-sm font-medium text-pedra">
+              {ambiente.nome ? `Preparando ${ambiente.nome}: ` : 'Preparando '}texturas, iluminação e móveis
+            </p>
+          </div>
+        </div>
+      )}
 
       {ambiente.itens.length === 0 && (
         <div className="absolute inset-x-4 top-[calc(50%+1.5rem)] mx-auto max-w-sm -translate-y-1/2 rounded-[24px] bg-linho/95 p-5 text-center sm:top-1/2 sm:p-6 shadow-xl backdrop-blur animar-surgir">
@@ -1629,7 +1799,7 @@ function FotoPronto({ id, casinha }: { id: string; casinha?: boolean }) {
     c.definirItens(p.itens.map((i, k) => ({ ...i, id: `f${k}` })))
     // Como quem está dentro do ambiente; a fachada, de fora. `#/ambiente/foto/<id>/cima`: casa de bonecas.
     c.definirModo(p.planta.fachada || casinha ? '3d' : 'dentro')
-    c.pronto().then(() =>
+    c.carregado().then(() =>
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           c.centralizar()

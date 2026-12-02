@@ -10,7 +10,10 @@
   "parede-azulejo": "long_white_tiles",
   "parede-marmore": "marble_01",
   "parede-cimento": "concrete_wall_004",
-  "parede-lisa": "white_plaster_02"
+  "parede-lisa": "white_plaster_02",
+  "grama": "leafy_grass",
+  "movel-madeira": "oak_veneer_01",
+  "movel-tecido": "rough_linen"
  },
  "metros": {
   "piso-madeira": [
@@ -52,6 +55,22 @@
   "parede-lisa": [
    1.0,
    1.0
+  ],
+  "grama": [
+   2.0,
+   2.0
+  ],
+  "movel-madeira": [
+   1.83,
+   1.83
+  ],
+  "movel-tecido": [
+   0.27,
+   0.27
   ]
+ },
+ "ambiente": {
+  "ambiente/interior.hdr": "lebombo (HDRI 1k)",
+  "ambiente/paisagem.jpg": "kloofendal_48d_partly_cloudy (tonemapped, 4096x2048)"
  }
 }

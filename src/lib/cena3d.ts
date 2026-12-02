@@ -1,9 +1,13 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js'
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
@@ -15,7 +19,7 @@ import { textura } from './texturas'
 import { asperezaPiso, desenharPiso, tamanhoPiso } from './texturasPiso'
 import { desenharPapel, tamanhoPapel } from './texturasParede'
 import { desenhoReboco, mapasDeRelevo, type OpcoesRelevo } from './relevo'
-import { aoCarregarFoto, foto, fotoNaCor, type Foto } from './texturasFoto'
+import { aoCarregarFoto, carregandoFotos, foto, fotoNaCor, fotosCarregadas, texturaFotoNaCor, type Foto } from './texturasFoto'
 
 /** Relevo e brilho de cada revestimento de parede. */
 const relevoPapel: Record<string, OpcoesRelevo> = {
@@ -111,6 +115,55 @@ function criarCeu() {
 /** Celular e tablet: sem oclusão de ambiente, para não pesar. */
 const leve = () => window.matchMedia('(pointer: coarse)').matches
 
+/** Brilho e verniz de cada piso: porcelanato e mármore polidos refletem o ambiente; madeira tem verniz acetinado. */
+const vernizPiso: Record<string, { clearcoat: number; aspereza: number }> = {
+  madeira: { clearcoat: 0.3, aspereza: 0.28 },
+  porcelanato: { clearcoat: 0.7, aspereza: 0.06 },
+  marmore: { clearcoat: 0.85, aspereza: 0.04 },
+  ladrilho: { clearcoat: 0.35, aspereza: 0.15 },
+  cimento: { clearcoat: 0.18, aspereza: 0.35 },
+  carpete: { clearcoat: 0, aspereza: 1 },
+}
+
+/** Revestimentos que dispensam rodapé (a peça já vai até o chão). */
+const semRodape = new Set(['azulejo', 'marmore', 'pedra', 'tijolinho'])
+
+/** Altura e espessura do rodapé e da moldura de teto (cm). */
+const ALTURA_RODAPE = 8
+const ESPESSURA_RODAPE = 1.5
+
+const BASE = import.meta.env.BASE_URL
+/** Força da luz do HDR (o arquivo vem em valores físicos, bem mais forte que o estúdio gerado). */
+const INTENSIDADE_HDR = 0.35
+
+/** Luz de ambiente fotografada (interior com janelas, Poly Haven CC0), para os reflexos de verdade. */
+let ambienteHdr: Promise<THREE.DataTexture> | null = null
+const carregarAmbiente = () => (ambienteHdr ??= new HDRLoader().setDataType(THREE.HalfFloatType).loadAsync(`${BASE}ambiente/interior.hdr`))
+
+/** Paisagem vista pelas janelas na vista de dentro (Poly Haven CC0). */
+let paisagem: Promise<THREE.Texture> | null = null
+const carregarPaisagem = () =>
+  (paisagem ??= new THREE.TextureLoader().loadAsync(`${BASE}ambiente/paisagem.jpg`).then((t) => {
+    t.mapping = THREE.EquirectangularReflectionMapping
+    t.colorSpace = THREE.SRGBColorSpace
+    return t
+  }))
+
+/** Perfil da moldura de teto (sanca de gesso), em metros: x entra no cômodo, y desce do teto. */
+function perfilMoldura() {
+  const s = new THREE.Shape()
+  s.moveTo(0, 0)
+  s.lineTo(0, -0.075)
+  s.lineTo(0.008, -0.075)
+  s.lineTo(0.008, -0.062)
+  // Curva côncava (meia-cana) até o teto.
+  s.quadraticCurveTo(0.012, -0.018, 0.05, -0.012)
+  s.lineTo(0.058, -0.012)
+  s.lineTo(0.058, 0)
+  s.lineTo(0, 0)
+  return s
+}
+
 type Callbacks = {
   aoSelecionar: (id: string | null) => void
   /** Fim de um arraste: grava as novas posições (com desfazer), inclusive do que estava em cima do móvel. */
@@ -170,16 +223,22 @@ function expandir(pts: Ponto[], d: number, sentido: 1 | -1): Ponto[] {
 
 const formaDe = (pts: Ponto[]) => new THREE.Shape(pts.map((p) => new THREE.Vector2(p.x * M, -p.y * M)))
 
+/**
+ * Vidro de verdade (transmissão: refrata o que está atrás e reflete o ambiente nas bordas, pelo Fresnel).
+ * No celular, a transmissão custaria uma renderização a mais: vidro transparente simples.
+ */
 const materialVidro = new THREE.MeshPhysicalMaterial({
-  color: '#cfe2e6',
-  roughness: 0.04,
-  transparent: true,
-  opacity: 0.25,
-  depthWrite: false,
+  color: '#f4fbfb',
+  roughness: 0.02,
+  metalness: 0,
+  ior: 1.5,
   side: THREE.DoubleSide,
+  ...(leve() ? { transparent: true, opacity: 0.18, depthWrite: false } : { transmission: 1, thickness: 0.006 }),
 })
-const materialPeitoril = new THREE.MeshStandardMaterial({ color: '#e9e5dc', roughness: 0.5 })
-const materialMacaneta = new THREE.MeshStandardMaterial({ color: '#c9ccd0', roughness: 0.25, metalness: 0.9 })
+/** Peitoril de granito claro, polido. */
+const materialPeitoril = new THREE.MeshPhysicalMaterial({ color: '#dcd6cb', roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.1 })
+/** Ferragens em inox escovado. */
+const materialMacaneta = new THREE.MeshStandardMaterial({ color: '#c9ccd0', roughness: 0.22, metalness: 1 })
 
 // Mesmo decodificador Draco que o model-viewer usa na página do produto.
 const carregador = new GLTFLoader()
@@ -266,10 +325,22 @@ export class CenaAmbiente {
   private trechos: TrechoParede[] = []
   private detalhes: Detalhe[] = []
   private malhaPiso: THREE.Mesh | null = null
-  private materialEsquadria = new THREE.MeshStandardMaterial({ color: '#232325', roughness: 0.4, metalness: 0.3 })
-  private materialPorta = new THREE.MeshStandardMaterial({ color: '#f1efea', roughness: 0.55 })
+  // Alumínio pintado (acetinado) nas esquadrias; laca semibrilho na porta.
+  private materialEsquadria = new THREE.MeshPhysicalMaterial({ color: '#232325', roughness: 0.35, metalness: 0.45, clearcoat: 0.3, clearcoatRoughness: 0.3 })
+  private materialPorta = new THREE.MeshPhysicalMaterial({ color: '#f1efea', roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.35 })
+  private materialRodape = new THREE.MeshPhysicalMaterial({ color: '#f5f3ee', roughness: 0.42, clearcoat: 0.3, clearcoatRoughness: 0.3 })
+  private materialTeto = new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.95, side: THREE.DoubleSide })
+  /** Rodapés de cada parede (somem quando a parede ganha azulejo, pedra...). */
+  private rodapes = new Map<number, THREE.Mesh[]>()
+  /** Janelas do cômodo: cada uma vira uma luz de dia entrando no cômodo, na vista de dentro. */
+  private janelasLuz: { centro: THREE.Vector3; dentro: THREE.Vector3; l: number; h: number }[] = []
+  private paisagem: THREE.Texture | null = null
+  /** Luz de ambiente: estúdio gerado (enquanto carrega), interior fotografado (HDR) e a paisagem de fora. */
+  private envEstudio: THREE.Texture | null = null
+  private envInterior: THREE.Texture | null = null
+  private envExterior: THREE.Texture | null = null
   private materialLaje = new THREE.MeshStandardMaterial({ color: '#ecebe7', roughness: 0.8 })
-  private materialGrama = new THREE.MeshStandardMaterial({ map: textura('grama', '#5f7f3e'), roughness: 1 })
+  private materialGrama = new THREE.MeshStandardMaterial({ map: textura('grama', '#5f7f3e'), roughness: 1, vertexColors: true })
   private sol: THREE.DirectionalLight
   private objetos = new Map<string, Objeto>()
   private geo: Geometria | null = null
@@ -289,7 +360,7 @@ export class CenaAmbiente {
   } | null = null
   private toque: { x: number; y: number } | null = null
   private observador: ResizeObserver
-  private materialPiso = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide })
+  private materialPiso = new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide })
   private materialTopo = new THREE.MeshStandardMaterial({ color: '#6f675e', roughness: 0.9 })
   private materiaisParede = new Map<number, THREE.MeshStandardMaterial>()
   private texturasPapel = new Map<string, THREE.CanvasTexture>()
@@ -298,8 +369,17 @@ export class CenaAmbiente {
   private pisoComFoto = false
   /** Quando uma foto de revestimento chega, troca o desenho pela foto. */
   private pararDeOuvirFotos = aoCarregarFoto(() => {
-    if (this.acabamento) this.definirAcabamento(this.acabamento)
+    // Várias fotos chegam quase juntas: remonta uma vez só.
+    clearTimeout(this.esperaFotos)
+    this.esperaFotos = window.setTimeout(() => {
+      if (!this.vivo) return
+      if (this.acabamento) this.definirAcabamento(this.acabamento)
+      this.revestirGramaETeto()
+      for (const o of this.objetos.values()) if (o.peca) this.montarPeca(o, o.peca)
+      this.marcar(true)
+    }, 60)
   })
+  private esperaFotos = 0
   private paredeDestacada: number | null = null
   private vivo = true
   private container: HTMLElement
@@ -317,17 +397,44 @@ export class CenaAmbiente {
     this.renderer.shadowMap.enabled = true
     // A sombra só é refeita quando algo muda de lugar (ver `marcar`), não a cada quadro.
     this.renderer.shadowMap.autoUpdate = false
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    // PCF (o three.js troca o PCFSoft por ele no primeiro quadro, o que invalidaria os shaders pré-compilados).
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.NeutralToneMapping
     this.renderer.toneMappingExposure = 0.85
+    // Em produção, não lê o log de cada shader (essa leitura espera a compilação terminar e trava a página).
+    this.renderer.debug.checkShaderErrors = !import.meta.env.PROD
     this.renderer.domElement.style.display = 'block'
     container.appendChild(this.renderer.domElement)
 
     this.cena.background = this.fundo
     const pmrem = new THREE.PMREMGenerator(this.renderer)
-    this.cena.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    this.cena.environmentIntensity = 0.4
+    this.envEstudio = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     pmrem.dispose()
+    // Enquanto as fotos do ambiente carregam, vale o estúdio gerado acima.
+    this.aplicarAmbiente()
+    carregarAmbiente()
+      .then((hdr) => {
+        if (!this.vivo) return
+        const gerador = new THREE.PMREMGenerator(this.renderer)
+        this.envInterior = gerador.fromEquirectangular(hdr).texture
+        gerador.dispose()
+        this.aplicarAmbiente()
+      })
+      .catch(() => {})
+    carregarPaisagem()
+      .then((t) => {
+        if (!this.vivo) return
+        this.paisagem = t
+        // A mesma paisagem ilumina e é refletida nas áreas externas (vidro e água refletem o céu, não uma sala).
+        const gerador = new THREE.PMREMGenerator(this.renderer)
+        this.envExterior = gerador.fromEquirectangular(t).texture
+        gerador.dispose()
+        this.aplicarFundo()
+        this.aplicarAmbiente()
+      })
+      .catch(() => {})
+    RectAreaLightUniformsLib.init()
+    this.revestirGramaETeto()
 
     this.cena.add(new THREE.HemisphereLight('#ffffff', '#cfc5b6', 0.35))
     this.sol = new THREE.DirectionalLight('#fff3e2', 1.6)
@@ -420,9 +527,11 @@ export class CenaAmbiente {
     this.comodo.clear()
     this.trechos = []
     this.detalhes = []
+    this.rodapes.clear()
+    this.janelasLuz = []
     const fachada = !!planta.fachada
     this.fundo.set(fachada || planta.grama ? CEU : FUNDO)
-    this.cena.background = this.modo === 'dentro' ? this.ceu : this.fundo
+    this.aplicarFundo()
 
     // Na fachada o piso vira a calçada em volta da casa.
     const contornoPiso = fachada ? expandir(geo.contorno, CALCADA, geo.sentido) : geo.contorno
@@ -435,11 +544,24 @@ export class CenaAmbiente {
     if (fachada || planta.grama) {
       const c = caixa(geo.contorno)
       const lado = (Math.max(c.largura, c.altura) + 2400) * M
-      const grama = new THREE.Mesh(new THREE.PlaneGeometry(lado, lado), this.materialGrama)
+      const grama = new THREE.Mesh(new THREE.PlaneGeometry(lado, lado, 64, 64), this.materialGrama)
       grama.geometry.attributes.uv.array.forEach((_, i, uv) => ((uv as Float32Array)[i] *= lado))
+      // Manchas grandes de tom (partes mais secas, mais verdes): gramado de verdade não é um tapete uniforme.
+      const pos = grama.geometry.getAttribute('position')
+      const cores = new Float32Array(pos.count * 3)
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i)
+        const y = pos.getY(i)
+        const n = 0.5 * Math.sin(x * 0.31 + 1.7) * Math.sin(y * 0.27 + 0.4) + 0.3 * Math.sin(x * 0.83 - y * 0.61 + 2.1) + 0.2 * Math.sin(x * 1.9 + y * 1.4)
+        const k = 0.88 + n * 0.14
+        cores.set([k * (1 + n * 0.06), k, k * (1 - n * 0.08)], i * 3)
+      }
+      grama.geometry.setAttribute('color', new THREE.BufferAttribute(cores, 3))
       grama.rotation.x = -Math.PI / 2
       grama.position.set((c.x + c.largura / 2) * M, -0.004, (c.y + c.altura / 2) * M)
       grama.receiveShadow = true
+      // "Chão infinito" em volta: fica fora da RA (lá o chão é o de verdade).
+      grama.userData.helper = true
       this.comodo.add(grama)
     }
 
@@ -480,7 +602,27 @@ export class CenaAmbiente {
       malha.castShadow = true
       malha.receiveShadow = true
       malha.userData.parede = parede
+      // A vista de cima baixa (ou esconde) a parede: a RA volta com ela inteira, desta altura.
+      malha.userData.casinha = true
+      malha.userData.y = malha.position.y
+      // Face de fora (+z ou -z da caixa, conforme o giro): na RA, vista de fora, leva parede lisa em vez do
+      // revestimento de dentro. Na fachada, o de fora é o próprio revestimento.
+      if (!fachada) malha.userData.faceExterna = -vetor.y * normal.x + vetor.x * normal.y > 0 ? 4 : 5
       this.comodo.add(malha)
+      // Rodapé na face de dentro (a de fora é a fachada).
+      if (base === 0 && !fachada && altura > ALTURA_RODAPE * 2) {
+        const rodape = new THREE.Mesh(
+          new RoundedBoxGeometry((l + ESPESSURA_RODAPE * 2) * M, ALTURA_RODAPE * M, ESPESSURA_RODAPE * M, 2, 0.002),
+          this.materialRodape,
+        )
+        const c = soma(escalar(soma(a, b), 0.5), escalar(normal, -ESPESSURA_RODAPE / 2))
+        rodape.position.set(c.x * M, (ALTURA_RODAPE / 2) * M, c.y * M)
+        rodape.rotation.y = malha.rotation.y
+        rodape.receiveShadow = true
+        this.comodo.add(rodape)
+        if (!this.rodapes.has(parede)) this.rodapes.set(parede, [])
+        this.rodapes.get(parede)!.push(rodape)
+      }
       this.trechos.push({
         malha,
         parede,
@@ -532,6 +674,8 @@ export class CenaAmbiente {
     })
 
     this.construirInterior()
+    this.atualizarRodapes()
+    this.aplicarAmbiente()
 
     // Sombra do sol cobrindo o cômodo inteiro.
     const c = caixa(geo.contorno)
@@ -543,43 +687,78 @@ export class CenaAmbiente {
     this.sol.shadow.camera.updateProjectionMatrix()
   }
 
-  /** Teto com spots embutidos e luz quente, só na vista de dentro (de cima, o teto esconderia o cômodo). */
+  /**
+   * Teto de gesso com moldura (sanca), spots embutidos, luz quente e a luz do dia entrando pelas janelas.
+   * Só na vista de dentro (de cima, o teto esconderia o cômodo).
+   */
   private construirInterior() {
     const { geo, planta } = this
     if (!geo || !planta) return
+    this.interior.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (m.isMesh) m.geometry.dispose()
+    })
     this.interior.clear()
     this.comodo.add(this.interior)
+    // Teto, spots e luzes só existem na vista de dentro: a RA leva o cômodo aberto, como a vista 3D.
+    this.interior.userData.helper = true
     this.interior.visible = this.modo === 'dentro'
     const h = planta.peDireito * M
     // Área aberta (gourmet com paredes faltando) fica sem teto: o céu aparece por cima.
     const aberto = planta.grama && !planta.fachada
     if (!aberto) {
-      const teto = new THREE.Mesh(
-        new THREE.ShapeGeometry(formaDe(geo.contorno)),
-        new THREE.MeshStandardMaterial({ color: '#f4f2ee', roughness: 0.95, side: THREE.DoubleSide }),
-      )
+      const teto = new THREE.Mesh(new THREE.ShapeGeometry(formaDe(geo.contorno)), this.materialTeto)
       teto.rotation.x = -Math.PI / 2
       teto.position.y = h
       teto.receiveShadow = true
+      // A laje segura o sol: ele só entra pelas janelas, desenhando a luz delas no chão.
+      teto.castShadow = true
       this.interior.add(teto)
+
+      // Moldura de teto ao longo das paredes inteiras (as mais baixas que o pé-direito ficam sem).
+      const perfil = perfilMoldura()
+      geo.paredes.forEach((p, i) => {
+        if (alturaDaParede(planta, i) < planta.peDireito) return
+        const vetor = sub(p.fim, p.inicio)
+        const l = comprimento(vetor)
+        if (l < 5) return
+        const forma = new THREE.ExtrudeGeometry(perfil, { depth: (l + 12) * M, bevelEnabled: false, curveSegments: 6 })
+        forma.translate(0, 0, (-(l + 12) / 2) * M)
+        const moldura = new THREE.Mesh(forma, this.materialRodape)
+        const meio = escalar(soma(p.inicio, p.fim), 0.5)
+        moldura.position.set(meio.x * M, h, meio.y * M)
+        // x do perfil aponta para dentro do cômodo (contra a normal), y para cima e z corre ao longo da parede.
+        const paraDentro = new THREE.Vector3(-p.normal.x, 0, -p.normal.y).normalize()
+        const cima = new THREE.Vector3(0, 1, 0)
+        moldura.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(paraDentro, cima, paraDentro.clone().cross(cima)))
+        moldura.receiveShadow = true
+        this.interior.add(moldura)
+      })
     }
     const c = caixa(geo.contorno)
     const passo = 150
-    const discos = new THREE.MeshStandardMaterial({ color: '#fff8ea', emissive: '#ffe7bf', emissiveIntensity: 2.2 })
     const luzes: Ponto[] = []
     for (let x = c.x + passo / 2; x < c.x + c.largura; x += passo)
       for (let y = c.y + passo / 2; y < c.y + c.altura; y += passo) if (dentro({ x, y }, geo.contorno)) luzes.push({ x, y })
-    if (!aberto)
+    if (!aberto) {
+      // Spot embutido: aro branco rente ao teto e a lente acesa um pouco recuada.
+      const aro = new THREE.MeshStandardMaterial({ color: '#f6f5f2', roughness: 0.35, metalness: 0.1 })
+      const lente = new THREE.MeshStandardMaterial({ color: '#fff8ea', emissive: '#ffe7bf', emissiveIntensity: 3 })
+      const geoAro = new THREE.TorusGeometry(0.048, 0.008, 8, 32).rotateX(Math.PI / 2)
+      const geoLente = new THREE.CircleGeometry(0.042, 32).rotateX(Math.PI / 2)
       for (const p of luzes) {
-        const spot = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.01, 24), discos)
-        spot.position.set(p.x * M, h - 0.006, p.y * M)
-        this.interior.add(spot)
+        const anel = new THREE.Mesh(geoAro, aro)
+        anel.position.set(p.x * M, h - 0.002, p.y * M)
+        const disco = new THREE.Mesh(geoLente, lente)
+        disco.position.set(p.x * M, h - 0.004, p.y * M)
+        this.interior.add(anel, disco)
       }
-    // Poucas luzes de verdade (cada uma custa): uma a cada ~12 m², até quatro.
+    }
+    // Poucas luzes de verdade (cada uma custa): uma a cada ~12 m², até duas.
     const n = Math.min(2, Math.max(1, Math.round((c.largura * c.altura) / 150000)))
     const escolhidas = luzes.filter((_, i) => i % Math.max(1, Math.floor(luzes.length / n)) === 0).slice(0, n)
     for (const p of escolhidas) {
-      const luz = new THREE.PointLight('#ffe2b8', aberto ? 0 : 6, 12, 1.5)
+      const luz = new THREE.PointLight('#ffe2b8', aberto ? 0 : 5, 12, 1.5)
       luz.position.set(p.x * M, h - 0.25, p.y * M)
       this.interior.add(luz)
     }
@@ -589,7 +768,7 @@ export class CenaAmbiente {
       const cx = (c.x + c.largura / 2) * M
       const cy = (c.y + c.altura / 2) * M
       const raio = Math.hypot(c.largura, c.altura) * M * 0.5
-      const spot = new THREE.SpotLight('#fff0dc', 11, 0, Math.min(1.35, Math.atan(raio / Math.max(0.5, h - 0.1))), 1, 1.2)
+      const spot = new THREE.SpotLight('#fff0dc', 10, 0, Math.min(1.35, Math.atan(raio / Math.max(0.5, h - 0.1))), 1, 1.2)
       spot.position.set(cx, h - 0.05, cy)
       spot.target.position.set(cx, 0, cy)
       spot.castShadow = true
@@ -601,9 +780,129 @@ export class CenaAmbiente {
       spot.shadow.camera.near = 0.05
       this.interior.add(spot, spot.target)
     }
+    // Luz do dia: um painel de luz fria e suave em cada janela, virado para dentro (até três, as maiores).
+    if (!aberto)
+      for (const j of [...this.janelasLuz].sort((x, y) => y.l * y.h - x.l * x.h).slice(0, 3)) {
+        const luz = new THREE.RectAreaLight('#eef3ff', 3.2, j.l, j.h)
+        luz.position.copy(j.centro)
+        luz.lookAt(j.dentro)
+        this.interior.add(luz)
+      }
   }
 
-  /** Porta (batente e folha fechada) ou janela (caixilho, vidro e peitoril) no vão de `a` a `b`. */
+  /**
+   * Fundo da cena: a paisagem fotografada pelas janelas (vista de dentro) e em volta das áreas externas
+   * (fachada, gourmet); o fundo neutro de estúdio nos cômodos vistos de cima e na planta.
+   */
+  private aplicarFundo() {
+    const fora = !!(this.planta?.fachada || this.planta?.grama)
+    const paisagem = this.paisagem && (this.modo === 'dentro' || (this.modo === '3d' && fora)) ? this.paisagem : null
+    this.cena.background = paisagem ?? (this.modo === 'dentro' ? this.ceu : this.fundo)
+    // A foto vem com o brilho "de tela"; a cena, com exposição de interior: compensa para o dia lá fora não parecer fim de tarde.
+    this.cena.backgroundIntensity = paisagem ? 1.7 : 1
+  }
+
+  /** Luz de ambiente (e reflexos) conforme o lugar: a paisagem nas áreas externas, o interior fotografado nos cômodos. */
+  private aplicarAmbiente() {
+    const fora = !!(this.planta?.fachada || this.planta?.grama)
+    const env = (fora && this.envExterior) || this.envInterior || this.envEstudio
+    this.cena.environment = env
+    this.cena.environmentIntensity = env === this.envEstudio ? 0.4 : env === this.envExterior ? 0.65 : INTENSIDADE_HDR
+    for (const o of this.objetos.values()) if (o.modelo) this.reflexos(o.modelo)
+    this.marcar()
+  }
+
+  /**
+   * Espelhos e água refletem o ambiente com mais força que o resto (o three.js usa a mesma força da cena para
+   * todos, a não ser que o material tenha o próprio `envMap`). Marcados nas peças com `userData.reflexo`.
+   */
+  private reflexos(obj: THREE.Object3D) {
+    const env = this.cena.environment
+    const trocar: THREE.Mesh[] = []
+    obj.traverse((n) => {
+      const malha = n as THREE.Mesh
+      if (!malha.isMesh) return
+      // Espelho de verdade (renderiza a cena refletida), menos no celular.
+      if (malha.userData.espelho && !leve()) {
+        trocar.push(malha)
+        return
+      }
+      const lista = [malha.material].flat() as THREE.MeshStandardMaterial[]
+      const novos = lista.map((m) => {
+        const forca = m.userData?.reflexo as number | undefined
+        if (forca == null) return m
+        // O material do espelho é compartilhado entre peças (e com as miniaturas): cada cena usa uma cópia.
+        const c = m.userData.daCena ? m : m.clone()
+        c.userData.daCena = true
+        if (c.envMap !== env) {
+          c.envMap = env
+          c.needsUpdate = true
+        }
+        c.envMapIntensity = this.cena.environmentIntensity * forca
+        return c
+      })
+      malha.material = Array.isArray(malha.material) ? novos : novos[0]
+    })
+    for (const malha of trocar) {
+      const caixaEsp = new THREE.Box3().setFromBufferAttribute(malha.geometry.getAttribute('position') as THREE.BufferAttribute)
+      const tam = caixaEsp.getSize(new THREE.Vector3())
+      const px = 900 / Math.max(tam.x, tam.y)
+      const espelho = new Reflector(malha.geometry, {
+        clipBias: 0.003,
+        textureWidth: Math.round(tam.x * px),
+        textureHeight: Math.round(tam.y * px),
+        color: 0xd9dcdc,
+        multisample: 4,
+      })
+      espelho.position.copy(malha.position)
+      espelho.quaternion.copy(malha.quaternion)
+      espelho.scale.copy(malha.scale)
+      espelho.userData.reflector = true
+      malha.parent!.add(espelho)
+      malha.removeFromParent()
+    }
+  }
+
+  /** Libera o que os espelhos de verdade alocaram (a textura do reflexo). */
+  private liberarReflexos(obj: THREE.Object3D) {
+    obj.traverse((n) => {
+      if (n.userData.reflector) (n as Reflector).getRenderTarget().dispose()
+    })
+  }
+
+  /** Rodapé só nas paredes pintadas ou com papel (azulejo, pedra, mármore e tijolinho vão até o chão). */
+  private atualizarRodapes() {
+    for (const [parede, lista] of this.rodapes) {
+      const papel = this.acabamento ? papelDaParede(this.acabamento, parede) : 'lisa'
+      for (const r of lista) r.visible = !semRodape.has(papel)
+    }
+  }
+
+  /** Grama e teto com a foto do material, quando já carregou. */
+  private revestirGramaETeto() {
+    const grama = texturaFotoNaCor('grama', '#5f7d3d')
+    if (grama && this.materialGrama.map !== grama.mapa) {
+      // A grama usa UV em metros (ver `construirComodo`).
+      this.materialGrama.map = grama.mapa
+      this.materialGrama.normalMap = grama.foto.normal
+      this.materialGrama.roughnessMap = grama.foto.aspereza
+      this.materialGrama.color.set('#ffffff')
+      this.materialGrama.needsUpdate = true
+    }
+    const teto = texturaFotoNaCor('teto', '#f4f2ee', 512)
+    if (teto && this.materialTeto.map !== teto.mapa) {
+      this.materialTeto.map = teto.mapa
+      this.materialTeto.normalMap = teto.foto.normal
+      this.materialTeto.normalScale.setScalar(teto.foto.config.relevo)
+      this.materialTeto.color.set('#ffffff')
+      this.materialTeto.needsUpdate = true
+    }
+  }
+
+  /**
+   * Porta (batente, guarnições, folha com dobradiças e maçaneta de alavanca) ou janela de correr (marco,
+   * folhas com perfil próprio em trilhos diferentes, vidro, guarnições e peitoril de pedra) no vão de `a` a `b`.
+   */
   private criarVao(a: Ponto, b: Ponto, normal: Ponto, centro: Ponto, base: number, topo: number, porta: boolean) {
     const vetor = sub(b, a)
     const l = comprimento(vetor) * M
@@ -613,32 +912,99 @@ export class CenaAmbiente {
     const meio = soma(escalar(soma(a, b), 0.5), escalar(normal, ESPESSURA / 2))
     g.position.set(meio.x * M, base * M, meio.y * M)
     g.rotation.y = -Math.atan2(vetor.y, vetor.x)
-    const peca = (w: number, alt: number, d: number, mat: THREE.Material, x: number, y: number, z = 0) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, alt, d), mat)
+    const peca = (w: number, alt: number, d: number, mat: THREE.Material, x: number, y: number, z = 0, raio = 0.0015) => {
+      const r = Math.min(raio, Math.min(w, alt, d) / 2 - 0.0002)
+      const geo = r > 0.0004 ? new RoundedBoxGeometry(w, alt, d, 2, r) : new THREE.BoxGeometry(w, alt, d)
+      const m = new THREE.Mesh(geo, mat)
       m.position.set(x, y + alt / 2, z)
       m.castShadow = mat !== materialVidro
       m.receiveShadow = true
       g.add(m)
       return m
     }
+    const peca3 = (geo: THREE.BufferGeometry, x: number, y: number, z: number, deitado = true) => {
+      const m = new THREE.Mesh(geo, materialMacaneta)
+      if (deitado) m.rotation.x = Math.PI / 2
+      m.position.set(x, y, z)
+      m.castShadow = true
+      g.add(m)
+      return m
+    }
     const perfil = 0.05
     const quadro = porta ? this.materialPorta : this.materialEsquadria
-    peca(perfil, h, e + 0.01, quadro, -l / 2 + perfil / 2, 0)
-    peca(perfil, h, e + 0.01, quadro, l / 2 - perfil / 2, 0)
-    peca(l, perfil, e + 0.01, quadro, 0, h - perfil)
-    if (porta) {
-      peca(l - perfil * 2, h - perfil, 0.035, this.materialPorta, 0, 0)
-      for (const z of [-0.03, 0.03]) peca(0.12, 0.018, 0.018, materialMacaneta, l / 2 - perfil - 0.1, 1.02, z)
-    } else {
-      if (base > 0) {
-        peca(l, perfil, e + 0.01, quadro, 0, 0)
-        peca(l + 0.06, 0.025, e + 0.06, materialPeitoril, 0, -0.025)
-      }
-      // Folhas de correr: uma a cada ~1 m.
-      const folhas = Math.max(2, Math.round(l / 1))
-      for (let i = 1; i < folhas; i++) peca(0.035, h - perfil, 0.04, quadro, -l / 2 + (l / folhas) * i, 0)
-      peca(l - perfil * 2, h - perfil * 2, 0.008, materialVidro, 0, perfil)
+    // Guarnições (alizares) nas duas faces da parede, cobrindo a emenda do batente/marco com a parede.
+    const alizar = 0.07
+    const espAlizar = 0.012
+    const guarnicao = porta ? this.materialPorta : this.materialRodape
+    const y0 = base > 0 ? -alizar : 0
+    // Lado de fora da parede no eixo z do grupo (+1 ou -1): janela só leva guarnição por dentro.
+    const ang = Math.atan2(vetor.y, vetor.x)
+    const fora = Math.sign(-normal.x * Math.sin(ang) + normal.y * Math.cos(ang)) || 1
+    for (const lado of porta ? [-1, 1] : [-fora]) {
+      const z = lado * (e / 2 + espAlizar / 2)
+      peca(alizar, h + alizar - y0, espAlizar, guarnicao, -l / 2 - alizar / 2 + 0.01, y0, z, 0.003)
+      peca(alizar, h + alizar - y0, espAlizar, guarnicao, l / 2 + alizar / 2 - 0.01, y0, z, 0.003)
+      peca(l + alizar * 2 - 0.02, alizar, espAlizar, guarnicao, 0, h, z, 0.003)
+      if (base > 0) peca(l + alizar * 2 - 0.02, alizar, espAlizar, guarnicao, 0, -alizar, z, 0.003)
     }
+    if (porta) {
+      // Batente cobrindo a espessura da parede.
+      peca(perfil, h, e + 0.01, quadro, -l / 2 + perfil / 2, 0)
+      peca(perfil, h, e + 0.01, quadro, l / 2 - perfil / 2, 0)
+      peca(l, perfil, e + 0.01, quadro, 0, h - perfil)
+      const folga = 0.004
+      peca(l - perfil * 2 - folga * 2, h - perfil - folga * 2, 0.035, this.materialPorta, 0, folga, 0, 0.003)
+      // Dobradiças do lado oposto à maçaneta.
+      for (const y of [0.2, h / 2, h - perfil - 0.25]) peca(0.012, 0.09, 0.03, materialMacaneta, -l / 2 + perfil + 0.002, y, 0, 0.002)
+      // Roseta, alavanca e espelho da fechadura nas duas faces.
+      const xm = l / 2 - perfil - 0.065
+      const f = 0.0175
+      for (const lado of [-1, 1]) {
+        peca3(new THREE.CylinderGeometry(0.026, 0.028, 0.008, 32), xm, 1.02, lado * (f + 0.004))
+        peca3(new THREE.CylinderGeometry(0.009, 0.009, 0.05, 16), xm, 1.02, lado * (f + 0.03))
+        peca3(new RoundedBoxGeometry(0.13, 0.018, 0.016, 3, 0.007), xm - 0.055, 1.02, lado * (f + 0.052), false)
+        peca3(new THREE.CylinderGeometry(0.014, 0.014, 0.006, 24), xm, 0.9, lado * (f + 0.003))
+      }
+    } else {
+      // Marco de alumínio no meio da parede (o resto da espessura é o requadro, no material da parede).
+      const fundo = 0.09
+      const pm = perfil * 0.6
+      peca(pm, h, fundo, quadro, -l / 2 + pm / 2, 0)
+      peca(pm, h, fundo, quadro, l / 2 - pm / 2, 0)
+      peca(l, pm, fundo, quadro, 0, h - pm)
+      peca(l, pm, fundo, quadro, 0, 0)
+      // Peitoril de pedra, saindo um pouco para dentro e para fora.
+      if (base > 0) peca(l + 0.1, 0.025, e + 0.07, materialPeitoril, 0, -0.025, 0, 0.004)
+      // Folhas de correr (uma a cada ~1 m), cada uma com seu perfil, alternando os trilhos.
+      const folhas = Math.max(2, Math.round(l / 1))
+      const vaoL = l - pm * 2
+      const vaoH = h - pm * 2
+      const sobre = 0.04
+      const fl = vaoL / folhas + sobre
+      const pf = 0.04
+      for (let i = 0; i < folhas; i++) {
+        const x = -vaoL / 2 + fl / 2 + (i * (vaoL - fl)) / (folhas - 1)
+        const lado = i % 2 ? -1 : 1
+        const z = lado * 0.018
+        peca(pf, vaoH, 0.03, quadro, x - fl / 2 + pf / 2, pm, z, 0.002)
+        peca(pf, vaoH, 0.03, quadro, x + fl / 2 - pf / 2, pm, z, 0.002)
+        peca(fl, pf, 0.03, quadro, x, pm, z, 0.002)
+        peca(fl, pf, 0.03, quadro, x, pm + vaoH - pf, z, 0.002)
+        peca(fl - pf * 2 + 0.01, vaoH - pf * 2 + 0.01, 0.006, materialVidro, x, pm + pf - 0.005, z, 0)
+        // Puxador no perfil de fora da folha.
+        peca(0.012, 0.12, 0.012, materialMacaneta, x - lado * (fl / 2 - pf / 2), pm + vaoH / 2 - 0.06, z + lado * 0.021, 0.004)
+      }
+      // Luz do dia entrando por esta janela (vista de dentro).
+      const c = escalar(soma(a, b), 0.5)
+      const yMeio = ((base + topo) / 2) * M
+      this.janelasLuz.push({
+        centro: new THREE.Vector3((c.x - normal.x * 2) * M, yMeio, (c.y - normal.y * 2) * M),
+        dentro: new THREE.Vector3((c.x - normal.x * 100) * M, yMeio, (c.y - normal.y * 100) * M),
+        l,
+        h,
+      })
+    }
+    g.userData.casinha = true
     this.comodo.add(g)
     this.detalhes.push({ obj: g, normal: new THREE.Vector2(normal.x, normal.y), centro: new THREE.Vector2(centro.x * M, centro.y * M) })
   }
@@ -649,6 +1015,8 @@ export class CenaAmbiente {
     let m = this.materiaisParede.get(parede)
     if (!m) {
       m = new THREE.MeshStandardMaterial({ roughness: 0.95, emissive: '#c06a3f', emissiveIntensity: 0 })
+      // O realce da parede escolhida (emissive) é marcação de interface: a RA leva sem ele.
+      m.userData.realce = true
       this.materiaisParede.set(parede, m)
       this.pintarParede(parede)
     }
@@ -739,6 +1107,7 @@ export class CenaAmbiente {
         this.texturasPapel.delete(chave)
       }
 
+    this.atualizarRodapes()
     this.materialEsquadria.color.set(a.esquadrias)
     const porta = coresPorta.find((c) => c.hex === a.portas)
     const madeira = porta?.textura ? textura(porta.textura, a.portas) : null
@@ -781,6 +1150,13 @@ export class CenaAmbiente {
       this.materialPiso.normalScale.setScalar(1)
       this.materialPiso.roughness = 1
     }
+    // Verniz/polimento por cima: o piso polido reflete o ambiente e as janelas.
+    const verniz = vernizPiso[a.piso] ?? vernizPiso.cimento
+    this.materialPiso.clearcoat = verniz.clearcoat
+    this.materialPiso.clearcoatRoughness = verniz.aspereza
+    this.materialPiso.sheen = a.piso === 'carpete' ? 1 : 0
+    this.materialPiso.sheenRoughness = 0.8
+    this.materialPiso.sheenColor.set(a.corPiso).lerp(new THREE.Color('#ffffff'), 0.3)
     this.materialPiso.needsUpdate = true
   }
 
@@ -840,6 +1216,7 @@ export class CenaAmbiente {
     const borda = new THREE.LineLoop(retangulo(0.5, 0.5), new THREE.LineBasicMaterial())
     const folga = new THREE.LineLoop(retangulo(0.5, 0.5), new THREE.LineDashedMaterial({ dashSize: 0.08, gapSize: 0.06 }))
     borda.position.y = folga.position.y = 0.006
+    piso.userData.helper = borda.userData.helper = folga.userData.helper = true
     grupo.add(piso, borda, folga)
     this.cena.add(grupo)
 
@@ -892,6 +1269,7 @@ export class CenaAmbiente {
     o.assinatura = assinaturaPeca(o.item)
     if (o.modelo) {
       o.grupo.remove(o.modelo)
+      this.liberarReflexos(o.modelo)
       descartarPeca(o.modelo)
     }
     if (o.toque) {
@@ -908,7 +1286,11 @@ export class CenaAmbiente {
     const toque = new THREE.Mesh(new THREE.BoxGeometry(tam.x, tam.y, tam.z), new THREE.MeshBasicMaterial({ visible: false }))
     toque.position.y = tam.y / 2
     toque.userData.id = item.id
+    toque.userData.helper = true
+    // Quadros e TVs somem junto com a parede baixada na vista de cima: na RA, sempre à mostra.
+    modelo.userData.casinha = true
     grupo.add(modelo, toque)
+    this.reflexos(modelo)
     o.modelo = modelo
     o.toque = toque
     o.meia = { l: tam.x / M / 2, p: tam.z / M / 2 }
@@ -1091,7 +1473,7 @@ export class CenaAmbiente {
     this.controlesPlanta.enabled = modo === 'planta'
     this.controlesDentro.enabled = modo === 'dentro'
     this.interior.visible = modo === 'dentro'
-    this.cena.background = modo === 'dentro' ? this.ceu : this.fundo
+    this.aplicarFundo()
     this.caminhada = null
     this.marcar(true)
     this.centralizar()
@@ -1361,6 +1743,8 @@ export class CenaAmbiente {
   // --- Quadro ----------------------------------------------------------------
 
   private sujo = true
+  /** Carregando: a cena só começa a ser desenhada depois de `carregado` (ou `exibir`). */
+  private aquecendo = true
   /** Último quadro desenhado sem oclusão de ambiente: falta o quadro "bonito" quando parar. */
   private faltaAO = false
   private ultimoMovimento = 0
@@ -1377,6 +1761,8 @@ export class CenaAmbiente {
    * ambiente, que é a parte cara; quando a câmera para, um quadro com ela.
    */
   private quadro = () => {
+    // Enquanto carrega, não desenha: o primeiro quadro compilaria todos os shaders de uma vez e travaria a página.
+    if (this.aquecendo) return
     this.moverDentro()
     const agora = performance.now()
     if (this.controles.update() || this.caminhada || this.arraste?.moveu) {
@@ -1465,6 +1851,57 @@ export class CenaAmbiente {
     await Promise.all([...this.objetos.values()].map((o) => o.carga))
   }
 
+  /**
+   * Termina quando o ambiente está 100% pronto para ser visto: modelos na cena, fotos dos revestimentos e
+   * acabamentos já aplicadas, luz de ambiente e paisagem carregadas e shaders compilados (senão o primeiro
+   * giro da câmera engasga compilando).
+   */
+  async carregado() {
+    await Promise.all([carregarAmbiente().catch(() => {}), carregarPaisagem().catch(() => {})])
+    for (let i = 0; i < 6 && this.vivo; i++) {
+      await this.pronto()
+      await fotosCarregadas()
+      // As fotos que chegam remontam as peças logo depois (ver `pararDeOuvirFotos`), e isso pode pedir outras.
+      await new Promise((r) => setTimeout(r, 150))
+      if (!carregandoFotos()) break
+    }
+    if (!this.vivo) return
+    try {
+      // Compila em paralelo (sem travar a página) as duas montagens de luz: vista de dentro (teto, spots e luz
+      // das janelas) e de fora. Assim trocar de vista depois também não engasga.
+      // No computador, parada, a cena é desenhada no buffer do pós-processamento (e o vidro, no da transmissão),
+      // sem tone mapping; em movimento, direto na tela. Cada caso muda o shader: compila os dois, senão o primeiro
+      // quadro de cada um recompila tudo de novo.
+      const alvos = this.composer ? [this.composer.readBuffer, null] : [null]
+      const dentro = this.interior.visible
+      for (const v of [!dentro, dentro])
+        for (const alvo of alvos) {
+          this.interior.visible = v
+          this.renderer.setRenderTarget(alvo)
+          await this.renderer.compileAsync(this.cena, this.camera)
+        }
+      this.interior.visible = dentro
+      this.renderer.setRenderTarget(null)
+    } catch {
+      // Sem compilação assíncrona: compila no primeiro quadro.
+    } finally {
+      this.exibir()
+    }
+    // Os primeiros quadros (com e sem oclusão de ambiente, e o mapa de sombra) ainda compilam alguns shaders
+    // próprios do pós-processamento: desenha já, por trás da tela de carregamento, para a cena aparecer pronta.
+    this.paredesDeCasinha()
+    this.desenhar(false)
+    this.desenhar(true)
+    this.marcar(true)
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  }
+
+  /** Volta a desenhar (fim do carregamento, ou desistência de esperar por ele). */
+  exibir() {
+    this.aquecendo = false
+    this.marcar(true)
+  }
+
   /** Foto da vista atual (JPEG), sem a seleção. */
   capturar(qualidade = 0.9) {
     const antes = this.selecionado
@@ -1475,6 +1912,63 @@ export class CenaAmbiente {
     const url = this.renderer.domElement.toDataURL('image/jpeg', qualidade)
     this.selecionar(antes)
     return url
+  }
+
+  // --- Realidade aumentada -----------------------------------------------------
+
+  /**
+   * Andares (níveis) do ambiente, em metros. A planta de hoje tem um nível só; com mais de um, a RA
+   * pergunta qual mostrar e leva só ele, com o piso dele em y = 0.
+   */
+  andares(): Andar[] {
+    if (!this.planta) return []
+    return [{ nome: 'Térreo', base: 0, altura: this.planta.peDireito * M }]
+  }
+
+  /**
+   * Cópia do ambiente para a RA: piso, paredes e móveis como estão na tela (posição, giro, cor e
+   * acabamento), sem nenhuma marcação de interface e sem os efeitos da câmera (paredes baixadas na vista
+   * de cima voltam inteiras). Em metros, centralizada em x/z e com o piso do andar em y = 0.
+   * Nada da cena da tela é alterado: a cópia compartilha geometrias e materiais, só lendo deles.
+   */
+  async montarParaRA(andar = 0, { semCorPorVertice = false } = {}): Promise<THREE.Group> {
+    // Espera os modelos (um que falhou fica de fora, sem travar a RA) e as fotos dos revestimentos.
+    await Promise.allSettled([...this.objetos.values()].map((o) => o.carga))
+    await fotosCarregadas().catch(() => {})
+    const niveis = this.andares()
+    const nivel = niveis[andar] ?? niveis[0] ?? { nome: '', base: 0, altura: Infinity }
+
+    const raiz = new THREE.Group()
+    const trocas: Trocas = { materiais: new Map(), texturas: new Map(), semCorPorVertice }
+    const comodo = copiarParaRA(this.comodo, trocas)
+    if (comodo) raiz.add(comodo)
+    for (const o of this.objetos.values()) {
+      if (!o.grupo.visible || !o.modelo) continue
+      const copia = copiarParaRA(o.grupo, trocas)
+      if (copia) raiz.add(copia)
+    }
+    // Some o que está escondido de verdade (rodapé sob azulejo, móvel sem lugar): não entra na conta da caixa.
+    const escondidos: THREE.Object3D[] = []
+    raiz.traverse((n) => {
+      if (!n.visible) escondidos.push(n)
+    })
+    for (const n of escondidos) n.removeFromParent()
+    raiz.updateMatrixWorld(true)
+
+    // Com mais de um andar, só o escolhido: o que começa dentro da faixa de altura dele.
+    if (niveis.length > 1)
+      for (const filho of [...raiz.children]) {
+        const min = new THREE.Box3().setFromObject(filho).min.y
+        if (min < nivel.base - 0.05 || min >= nivel.base + nivel.altura - 0.05) filho.removeFromParent()
+      }
+
+    const c = new THREE.Box3().setFromObject(raiz)
+    raiz.position.set(-(c.min.x + c.max.x) / 2, -nivel.base, -(c.min.z + c.max.z) / 2)
+    const embrulho = new THREE.Group()
+    embrulho.name = 'ambiente'
+    embrulho.add(raiz)
+    embrulho.updateMatrixWorld(true)
+    return embrulho
   }
 
   destruir() {
@@ -1497,7 +1991,11 @@ export class CenaAmbiente {
     this.composer?.dispose()
     this.passeAO?.dispose()
     this.texturasPapel.forEach((t) => t.dispose())
-    for (const o of this.objetos.values()) if (o.peca && o.modelo) descartarPeca(o.modelo)
+    for (const o of this.objetos.values())
+      if (o.peca && o.modelo) {
+        this.liberarReflexos(o.modelo)
+        descartarPeca(o.modelo)
+      }
     this.renderer.dispose()
     this.renderer.forceContextLoss()
     el.remove()
@@ -1505,3 +2003,166 @@ export class CenaAmbiente {
 }
 
 const assinaturaPeca = (i: Item) => JSON.stringify([i.medidas, i.cores])
+
+/** Um nível do ambiente, em metros: onde fica o piso dele e a altura até o próximo. */
+export type Andar = { nome: string; base: number; altura: number }
+
+/** Espelho na RA: o de verdade (Reflector) renderiza a cena da tela e não exporta; vira metal polido. */
+const materialEspelhoRA = new THREE.MeshStandardMaterial({ color: '#d9dcdc', metalness: 1, roughness: 0.04 })
+
+const slotsDeTextura = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap'] as const
+
+/**
+ * Material que exporta bem para glTF (e vira USDZ no iPhone): MeshStandard/MeshPhysical, sem o realce
+ * de seleção, sem vidro por transmissão (o Quick Look não tem: vira vidro transparente simples) e sem
+ * textura que ainda não carregou.
+ */
+function materialParaRA(m: THREE.Material, trocas: Trocas): THREE.Material {
+  const pronto = trocas.materiais.get(m)
+  if (pronto) return pronto
+  let novo: THREE.MeshStandardMaterial
+  const padrao = m as THREE.MeshStandardMaterial
+  if (padrao.isMeshStandardMaterial) {
+    const fisico = m as THREE.MeshPhysicalMaterial
+    const realce = padrao.userData.realce && padrao.emissiveIntensity > 0
+    const vidro = fisico.isMeshPhysicalMaterial && fisico.transmission > 0
+    // Cópia sempre: as texturas trocam pela versão em JPEG (o material da tela fica como está).
+    novo = padrao.clone()
+    if (realce) novo.emissiveIntensity = 0
+    if (vidro) Object.assign(novo, { transmission: 0, transparent: true, opacity: 0.18, depthWrite: false })
+  } else {
+    // Básico, Lambert, Phong...: o que der para aproveitar (cor, textura, transparência).
+    const o = m as THREE.MeshBasicMaterial
+    novo = new THREE.MeshStandardMaterial({
+      name: m.name,
+      color: o.color ?? '#ffffff',
+      map: o.map ?? null,
+      transparent: m.transparent,
+      opacity: m.opacity,
+      side: m.side,
+      roughness: 0.8,
+    })
+  }
+  const comAlfa = novo.transparent || novo.alphaTest > 0
+  for (const k of slotsDeTextura) {
+    const t = novo[k]
+    if (!t) continue
+    if (!t.image) novo[k] = null
+    // Só a cor de um material com transparência (e o alphaMap) precisam do canal alfa do PNG.
+    else if (!(k === 'alphaMap' || (k === 'map' && comAlfa))) novo[k] = texturaJPEG(t, trocas)
+  }
+  // Só aspereza, sem metal: o GLTFExporter monta uma textura metal+aspereza nova para CADA material (dezenas de
+  // cópias da mesma imagem, ~0,5 MB cada). Com metal 0 o canal de metal não conta (é multiplicado por 0):
+  // usar a própria aspereza nos dois faz o arquivo levar essa imagem uma vez só, com a mesma aparência.
+  if (novo.roughnessMap && !novo.metalnessMap && novo.metalness === 0) novo.metalnessMap = novo.roughnessMap
+  trocas.materiais.set(m, novo)
+  return novo
+}
+
+/**
+ * A mesma textura, marcada para ir ao arquivo em JPEG. O GLTFExporter grava em PNG o que não diz o formato
+ * (todos os pisos e revestimentos desenhados em canvas): um PNG de 1024 px tem 1 a 2 MB; o JPEG, 10x menos.
+ */
+function texturaJPEG(t: THREE.Texture, trocas: Trocas) {
+  if (t.userData.mimeType === 'image/jpeg') return t
+  let c = trocas.texturas.get(t)
+  if (!c) {
+    // Compartilha a imagem (source) com a original: nada é desenhado de novo.
+    c = t.clone()
+    c.userData = { ...t.userData, mimeType: 'image/jpeg' }
+    trocas.texturas.set(t, c)
+  }
+  return c
+}
+
+/** O que já foi convertido nesta exportação: cada original vira uma cópia só (o arquivo não repete texturas). */
+type Trocas = {
+  materiais: Map<THREE.Material, THREE.Material>
+  texturas: Map<THREE.Texture, THREE.Texture>
+  /** iPhone: o Quick Look ignora a cor por vértice quando a malha tem material (ver `semCorDeVertice`). */
+  semCorPorVertice: boolean
+}
+
+/**
+ * Tira a cor por vértice da cópia e põe a média dela na cor do material. No iPhone, o USDZ leva a cor dos
+ * vértices como `displayColor`, que o Quick Look ignora quando há material: os móveis do catálogo que têm
+ * a cor (ou a sombra de cantos) nos vértices apareciam brancos. A média chega perto do que se vê.
+ */
+function semCorDeVertice(malha: THREE.Mesh, materiais: THREE.Material[]) {
+  const geo = malha.geometry
+  const cor = geo.getAttribute('color')
+  if (!cor) return materiais
+  const media = new THREE.Color(0, 0, 0)
+  const n = cor.count
+  for (let i = 0; i < n; i++) {
+    media.r += cor.getX(i) / n
+    media.g += cor.getY(i) / n
+    media.b += cor.getZ(i) / n
+  }
+  // Geometria nova com os mesmos atributos (sem copiar nada), menos a cor.
+  const nova = new THREE.BufferGeometry()
+  nova.setIndex(geo.index)
+  for (const [nome, atributo] of Object.entries(geo.attributes)) if (nome !== 'color') nova.setAttribute(nome, atributo)
+  for (const g of geo.groups) nova.addGroup(g.start, g.count, g.materialIndex)
+  nova.boundingBox = geo.boundingBox
+  nova.boundingSphere = geo.boundingSphere
+  malha.geometry = nova
+  return materiais.map((m) => {
+    const padrao = m as THREE.MeshStandardMaterial
+    if (!m.vertexColors || !padrao.color) return m
+    const c = padrao.clone()
+    c.vertexColors = false
+    c.color.multiply(media)
+    return c
+  })
+}
+
+/** Face de fora das paredes na RA: reboco liso claro. */
+const materialExternoRA = new THREE.MeshStandardMaterial({ color: '#ece8e1', roughness: 0.92 })
+
+/**
+ * Cópia (clone) de `obj` e filhos para a RA, sem marcações de interface (`userData.helper`), luzes e
+ * câmeras, desfazendo a vista de cima (paredes baixadas ou escondidas voltam inteiras).
+ */
+function copiarParaRA(obj: THREE.Object3D, trocas: Trocas): THREE.Object3D | null {
+  const dados = obj.userData
+  if (dados.helper || (obj as THREE.Light).isLight || (obj as THREE.Camera).isCamera) return null
+  const malha = obj as THREE.Mesh
+  let copia: THREE.Object3D
+  if (dados.reflector) {
+    copia = new THREE.Mesh(malha.geometry, materialEspelhoRA)
+    copia.position.copy(obj.position)
+    copia.quaternion.copy(obj.quaternion)
+    copia.scale.copy(obj.scale)
+  } else {
+    // Sem os filhos: vêm um a um, filtrados.
+    copia = obj.clone(false)
+  }
+  // O userData iria para o arquivo como "extras".
+  copia.userData = {}
+  copia.name = obj.name
+  if (dados.casinha) {
+    copia.visible = true
+    if (typeof dados.y === 'number') {
+      copia.scale.y = 1
+      copia.position.y = dados.y
+    }
+  }
+  const copiaMalha = copia as THREE.Mesh
+  if (copiaMalha.isMesh) {
+    const lista = [copiaMalha.material].flat()
+    // Malha invisível de propósito (caixa de toque): fora.
+    if (lista.every((m) => !m.visible)) return null
+    let novos = lista.map((m) => materialParaRA(m, trocas))
+    if (trocas.semCorPorVertice) novos = semCorDeVertice(copiaMalha, novos)
+    // Face de fora e as pontas (quinas e batentes dos vãos): reboco liso, sem o revestimento de dentro.
+    if (typeof dados.faceExterna === 'number' && novos.length === 6)
+      for (const i of [0, 1, dados.faceExterna]) novos[i] = materialExternoRA
+    copiaMalha.material = Array.isArray(copiaMalha.material) ? novos : novos[0]
+  }
+  for (const filho of obj.children) {
+    const c = copiarParaRA(filho, trocas)
+    if (c) copia.add(c)
+  }
+  return copia
+}

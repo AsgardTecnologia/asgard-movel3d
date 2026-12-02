@@ -21,5 +21,14 @@ export const linkCelular = (parametros?: Record<string, string>) => {
   return url.href
 }
 
+/** Link do QR code para outra página do site (`hash`), no endereço que o celular alcança. */
+export const linkCelularPara = (hash: string) => {
+  const url = new URL(linkCelular())
+  // O modo totem é da tela da loja, não do celular de quem lê o QR.
+  url.searchParams.delete('totem')
+  url.hash = hash
+  return url.href
+}
+
 export const linkWhatsapp = (mensagem: string) =>
   `https://wa.me/${empresa.whatsapp}?text=${encodeURIComponent(mensagem)}`

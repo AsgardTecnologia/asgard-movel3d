@@ -6,12 +6,15 @@ import { BotaoPersonalizar, PainelPersonalizar } from './components/Personalizar
 import { buscarMovel } from './data/moveis'
 import { DetalheMovel, MovelNaoEncontrado } from './pages/DetalheMovel'
 import { Inicio } from './pages/Inicio'
+import { ehRotaBellver } from './lib/bellver'
 import { lerConvite, limparConvite } from './lib/conviteRA'
 import { totem } from './lib/totem'
 import { useRota } from './router'
 
 // O ambiente carrega o three.js; só baixa quando a pessoa abre a página.
 const Ambiente = lazy(() => import('./pages/Ambiente').then((m) => ({ default: m.Ambiente })))
+// /ayoshi/bellver: página própria do empreendimento (three.js + RA), fora do site da vitrine.
+const Bellver = lazy(() => import('./pages/Bellver').then((m) => ({ default: m.Bellver })))
 // Chegou pelo QR code do provador de piso/parede: também usa o three.js, só baixa nesse caso.
 const ConviteAcabamento = lazy(() => import('./components/ConviteAcabamento'))
 
@@ -24,6 +27,16 @@ const conviteInicial = (() => {
 })()
 
 function App() {
+  if (ehRotaBellver())
+    return (
+      <Suspense fallback={<div className="min-h-svh bg-[#151816]" />}>
+        <Bellver />
+      </Suspense>
+    )
+  return <Site />
+}
+
+function Site() {
   const rota = useRota()
   const [convite, setConvite] = useState(conviteInicial)
   const fecharConvite = useCallback(() => setConvite(null), [])
@@ -47,7 +60,7 @@ function App() {
         {rota.pagina === 'movel' && (movel ? <DetalheMovel key={movel.slug} movel={movel} /> : <MovelNaoEncontrado />)}
         {rota.pagina === 'ambiente' && (
           <Suspense fallback={<div className="h-[70svh]" />}>
-            <Ambiente pronto={rota.pronto} foto={rota.foto} />
+            <Ambiente pronto={rota.pronto} foto={rota.foto} projeto={rota.projeto} ra={rota.ra} />
           </Suspense>
         )}
       </main>

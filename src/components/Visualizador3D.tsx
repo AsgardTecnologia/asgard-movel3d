@@ -2,6 +2,7 @@ import type { ModelViewerElement } from '@google/model-viewer'
 import { useEffect, type ReactNode, type RefObject } from 'react'
 import type { Movel } from '../data/moveis'
 import { aplicarCor, aplicarMateriais, ativarGavetas } from '../lib/modelo3d'
+import { carregarModelViewer } from '../lib/modelViewer'
 
 type Props = {
   movel: Movel
@@ -19,7 +20,7 @@ export function Visualizador3D({ movel, cor, complemento = 0, refViewer, classNa
   const materiaisComplemento = movel.complemento?.opcoes[complemento]?.materiais
 
   useEffect(() => {
-    import('@google/model-viewer')
+    carregarModelViewer()
   }, [])
 
   useEffect(() => {

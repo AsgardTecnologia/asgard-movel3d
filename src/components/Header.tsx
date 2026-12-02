@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { empresa, linkWhatsapp } from '../config'
 import { abrirPainel, assinatura, temNomeProprio, useMarca } from '../lib/marca'
-import { useAmbiente } from '../lib/ambiente'
 import { hrefAmbiente, hrefSecao } from '../router'
 import { Fechar, Menu, Paleta, Planta, Seta } from './Icones'
 
@@ -17,7 +16,6 @@ export function Header() {
   const [rolou, setRolou] = useState(false)
   const marca = useMarca()
   const proprio = temNomeProprio(marca)
-  const qtdAmbiente = useAmbiente().itens.length
 
   useEffect(() => {
     const aoRolar = () => setRolou(window.scrollY > 40)
@@ -67,7 +65,6 @@ export function Header() {
             </a>
             <a href={hrefAmbiente} className="botao relative bg-musgo px-7 py-4 text-base text-linho hover:bg-musgo-escuro">
               <Planta className="size-5" /> Monte seu ambiente
-              {qtdAmbiente > 0 && <Contador n={qtdAmbiente} />}
             </a>
           </div>
 
@@ -78,7 +75,6 @@ export function Header() {
             >
               <Planta className="size-4 text-terracota" />
               <span className="hidden xl:inline">Ambiente</span>
-              {qtdAmbiente > 0 && <Contador n={qtdAmbiente} />}
             </a>
             <button
               type="button"
@@ -107,7 +103,6 @@ export function Header() {
             className="relative grid size-11 shrink-0 place-items-center rounded-full border border-tinta/15"
           >
             <Planta className="size-5" />
-            {qtdAmbiente > 0 && <Contador n={qtdAmbiente} />}
           </a>
           <button
             type="button"
@@ -149,9 +144,3 @@ export function Header() {
     </>
   )
 }
-
-const Contador = ({ n }: { n: number }) => (
-  <span className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-terracota text-[10px] font-bold text-linho">
-    {n}
-  </span>
-)

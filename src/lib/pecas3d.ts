@@ -4,7 +4,9 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { buscarPeca, coresPadrao, type Medidas, type Peca } from '../data/pecas'
 import type { OpcaoCor } from './ambiente'
+import { desenhoReboco, mapasDeRelevo } from './relevo'
 import { asperezaTextura, projetarUV, textura } from './texturas'
+import { texturaFotoNaCor } from './texturasFoto'
 
 /**
  * Peças de ambientação montadas com formas simples. Unidades em metros, chão em y = 0,
@@ -40,8 +42,9 @@ const fixos = {
     depthWrite: false,
     side: THREE.DoubleSide,
   }),
-  // Sem reflexo de verdade (custaria uma câmera a mais): prata clara que pega o brilho do ambiente.
-  espelho: new THREE.MeshPhysicalMaterial({ color: '#d9e2e6', roughness: 0.08, metalness: 0.45, clearcoat: 1, clearcoatRoughness: 0.02 }),
+  // Sem câmera de reflexo (custaria uma renderização a mais): o espelho reflete a luz de ambiente da cena.
+  // Prata polida: reflete o ambiente fotografado (HDR) da cena.
+  espelho: Object.assign(new THREE.MeshStandardMaterial({ color: '#eef1f2', roughness: 0.02, metalness: 1 }), { userData: { reflexo: 4 } }),
   preto: padrao('#161616', 0.45),
   vidroPreto: padrao('#0d0f12', 0.12, 0.3),
   inox: padrao('#c4c8cc', 0.3, 0.85),
@@ -60,7 +63,10 @@ const fixos = {
  */
 const acabamentoDe = (op: OpcaoCor, forcarTextura?: OpcaoCor['textura']) => {
   const tipo = forcarTextura ?? op.textura
-  const mapa = tipo ? textura(tipo, op.hex) : null
+  // Foto do material (madeira, tecido, pedra...) retingida na cor, quando já carregou; senão o desenho.
+  const nomeFoto = tipo ? fotoDoTipo[tipo] : undefined
+  const comFoto = nomeFoto ? texturaFotoNaCor(nomeFoto, op.hex, tipo === 'tecido' ? 512 : 1024) : null
+  const mapa = comFoto ? comFoto.mapa : tipo ? textura(tipo, op.hex) : null
   const m = new THREE.MeshPhysicalMaterial({
     color: tipo ? '#ffffff' : op.hex,
     map: mapa,
@@ -68,27 +74,86 @@ const acabamentoDe = (op: OpcaoCor, forcarTextura?: OpcaoCor['textura']) => {
     roughness: op.metal ? 0.34 : ((tipo && asperezaTextura[tipo]) ?? 0.5),
     metalness: op.metal ? 0.8 : 0,
   })
+  if (comFoto) {
+    const { foto: f } = comFoto
+    m.normalMap = f.normal
+    m.normalScale.setScalar(f.config.relevo)
+    m.roughnessMap = f.aspereza
+    m.roughness = f.config.aspereza
+  }
   if (tipo === 'tecido') {
     m.sheen = 1
-    m.sheenRoughness = 0.75
-    m.sheenColor = new THREE.Color(op.hex).lerp(new THREE.Color('#ffffff'), 0.45)
-    m.roughness = 0.95
+    m.sheenRoughness = 0.6
+    m.sheenColor = new THREE.Color(op.hex).lerp(new THREE.Color('#ffffff'), 0.35)
+    m.roughness = comFoto ? 1 : 0.95
+    m.specularIntensity = 0.3
   } else if (tipo === 'granito' || tipo === 'marmore') {
-    m.clearcoat = 0.8
-    m.clearcoatRoughness = 0.12
-  } else if (tipo === 'madeira' || tipo === 'ripado' || tipo === 'tijolo' || tipo === 'pedra') {
-    m.bumpMap = mapa
-    m.bumpScale = tipo === 'madeira' ? 0.6 : 2
-    m.clearcoat = tipo === 'madeira' ? 0.25 : 0
-    m.clearcoatRoughness = 0.5
-    m.roughness = tipo === 'madeira' ? 0.55 : 0.9
+    m.clearcoat = 0.9
+    m.clearcoatRoughness = 0.08
+  } else if (tipo === 'madeira' || tipo === 'ripado' || tipo === 'tijolo' || tipo === 'pedra' || tipo === 'cimento') {
+    if (!comFoto && tipo !== 'cimento') {
+      m.bumpMap = mapa
+      m.bumpScale = tipo === 'madeira' ? 0.6 : 2
+    }
+    // Madeira envernizada (verniz acetinado por cima do poro); alvenaria fosca.
+    m.clearcoat = tipo === 'madeira' ? 0.35 : 0
+    m.clearcoatRoughness = 0.38
+    if (!comFoto) m.roughness = tipo === 'madeira' ? 0.55 : 0.9
   } else if (!tipo && !op.metal) {
-    // Marcenaria lisa: laca acetinada.
-    m.clearcoat = 0.35
-    m.clearcoatRoughness = 0.35
-    m.roughness = 0.42
+    // Marcenaria lisa: laca acetinada, com o granulado fino da pintura.
+    m.clearcoat = 0.4
+    m.clearcoatRoughness = 0.3
+    m.roughness = 0.45
+    m.normalMap = granuladoLaca()
+    m.normalScale.setScalar(0.15)
+  } else if (op.metal) {
+    // Metal escovado: riscos finos num sentido.
+    // A rugosidade final é este valor vezes o mapa (média ~0,48).
+    m.roughnessMap = escovado()
+    m.roughness = 0.72
   }
   return m
+}
+
+/** Foto usada por cada tipo de acabamento das peças (em `public/texturas`). */
+const fotoDoTipo: Partial<Record<NonNullable<OpcaoCor['textura']>, string>> = {
+  madeira: 'movel-madeira',
+  tecido: 'movel-tecido',
+  marmore: 'movel-marmore',
+  cimento: 'movel-cimento',
+  tijolo: 'movel-tijolo',
+  pedra: 'movel-pedra',
+}
+
+let laca: THREE.Texture | null = null
+/** Granulado bem fino de pintura (a laca lisa não parece plástico de brinquedo). */
+function granuladoLaca() {
+  if (!laca) {
+    laca = mapasDeRelevo(desenhoReboco(), { forca: 0.25, aspereza: 0.4, suavizar: 0.8 }).normal
+    laca.repeat.setScalar(1 / 0.4)
+  }
+  return laca
+}
+
+let riscos: THREE.CanvasTexture | null = null
+/** Rugosidade de metal escovado: riscos horizontais claros e escuros. */
+function escovado() {
+  if (riscos) return riscos
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const g = c.getContext('2d')!
+  g.fillStyle = '#7a7a7a'
+  g.fillRect(0, 0, 256, 256)
+  const r = sorteio(31)
+  for (let k = 0; k < 900; k++) {
+    const v = Math.round(90 + r() * 90)
+    g.fillStyle = `rgba(${v},${v},${v},0.35)`
+    g.fillRect(r() * 256 - 60, r() * 256, 40 + r() * 160, 0.6 + r())
+  }
+  riscos = new THREE.CanvasTexture(c)
+  riscos.wrapS = riscos.wrapT = THREE.RepeatWrapping
+  riscos.repeat.setScalar(1 / 0.3)
+  return riscos
 }
 
 /** Tom mais claro (t > 0) ou mais escuro (t < 0) de um material. */
@@ -119,6 +184,14 @@ const caixa = (g: THREE.Object3D, l: number, a: number, p: number, mat: Mat, x =
 
 const cilindro = (g: THREE.Object3D, rTopo: number, rBase: number, a: number, mat: Mat, x = 0, y = 0, z = 0, lados = 28) =>
   malha(g, new THREE.CylinderGeometry(rTopo, rBase, a, lados), mat, x, y + a / 2, z)
+
+/** Cilindro deitado (eixo em x ou z) com o centro em (x, y, z): barras, braços, botões. */
+function deitado(g: THREE.Object3D, rTopo: number, rBase: number, comp: number, mat: Mat, x: number, y: number, z: number, lados = 28, eixo: 'x' | 'z' = 'x') {
+  const m = malha(g, new THREE.CylinderGeometry(rTopo, rBase, comp, lados), mat, x, y, z)
+  if (eixo === 'x') m.rotation.x = Math.PI / 2
+  else m.rotation.z = Math.PI / 2
+  return m
+}
 
 const esfera = (g: THREE.Object3D, raio: number, mat: Mat, x = 0, y = 0, z = 0) =>
   malha(g, new THREE.IcosahedronGeometry(raio, 1), mat, x, y, z)
@@ -175,6 +248,18 @@ function torneira(g: THREE.Group, x: number, y: number, z: number, alta = 0.28) 
 function cuba(g: THREE.Group, x: number, y: number, z: number, l: number, p: number) {
   caixa(g, l + 0.02, 0.004, p + 0.02, fixos.inox, x, y, z, 0.001)
   caixa(g, l, 0.002, p, padrao('#8e9296', 0.35, 0.8), x, y + 0.004, z, 0.001)
+}
+
+/**
+ * Face refletora de um espelho, virada para +Z: a cena troca por um reflexo de verdade (ver `reflexos` em
+ * cena3d). Fica fora da fusão de malhas para continuar uma peça plana separada.
+ */
+function superficieEspelho(g: THREE.Object3D, geo: THREE.BufferGeometry, x: number, y: number, z: number) {
+  const m = new THREE.Mesh(geo, fixos.espelho)
+  m.position.set(x, y, z)
+  m.userData.espelho = true
+  g.add(m)
+  return m
 }
 
 // --- Peças -------------------------------------------------------------------
@@ -270,12 +355,28 @@ const construtores: Record<string, Construtor> = {
 
   'vaso-sanitario'(g, { l, p }, mat) {
     const m = mat('louca')
-    const base = malha(g, new THREE.CylinderGeometry(0.17, 0.12, 0.38, 32), m, 0, 0.19, 0.06)
-    base.scale.z = 1.35
-    const assento = malha(g, new THREE.CylinderGeometry(0.19, 0.18, 0.035, 32), m, 0, 0.4, 0.07)
-    assento.scale.set(l / 0.4, 1, 1.4)
-    caixa(g, l - 0.02, 0.38, 0.17, m, 0, 0.38, -p / 2 + 0.085, 0.03)
-    cilindro(g, 0.02, 0.02, 0.01, fixos.cromado, 0, 0.76, -p / 2 + 0.085)
+    const perfil = (pts: number[][]) => pts.map(([x, y]) => new THREE.Vector2(x, y))
+    const largura = l / 0.38
+    // Bacia torneada: pé estreito, bojo abrindo até a borda, achatada nos lados como as de verdade.
+    const bacia = malha(
+      g,
+      new THREE.LatheGeometry(perfil([[0, 0], [0.105, 0], [0.11, 0.02], [0.112, 0.12], [0.135, 0.25], [0.168, 0.34], [0.178, 0.375], [0.172, 0.385], [0, 0.385]]), 48),
+      m,
+      0,
+      0,
+      0.07,
+    )
+    bacia.scale.set(largura * 0.95, 1, 1.32)
+    // Assento e tampa fechada, com a borda arredondada.
+    const tampa = malha(g, new THREE.CylinderGeometry(0.178, 0.182, 0.028, 48), m, 0, 0.4, 0.075)
+    tampa.scale.set(largura * 0.95, 1, 1.3)
+    const borda = malha(g, new THREE.TorusGeometry(0.18, 0.012, 10, 48).rotateX(Math.PI / 2), m, 0, 0.4, 0.075)
+    borda.scale.set(largura * 0.95, 1, 1.3)
+    // Caixa acoplada com tampa e botão duplo.
+    caixa(g, l - 0.02, 0.36, 0.16, m, 0, 0.39, -p / 2 + 0.09, 0.04)
+    caixa(g, l, 0.025, 0.18, m, 0, 0.75, -p / 2 + 0.09, 0.012)
+    cilindro(g, 0.028, 0.028, 0.008, fixos.cromado, 0, 0.775, -p / 2 + 0.09, 32)
+    caixa(g, 0.002, 0.004, 0.05, padrao('#9a9ea2', 0.3, 0.8), 0, 0.782, -p / 2 + 0.09, 0)
   },
 
   gabinete(g, { l, p, a }, mat) {
@@ -294,12 +395,14 @@ const construtores: Record<string, Construtor> = {
   espelho(g, { l, a, p }, mat) {
     caixa(g, l, a, p, mat('moldura'), 0, 0, 0, 0.003)
     caixa(g, l - 0.03, a - 0.03, 0.004, fixos.espelho, 0, 0.015, p / 2, 0)
+    superficieEspelho(g, new THREE.PlaneGeometry(l - 0.03, a - 0.03), 0, a / 2, p / 2 + 0.0025)
   },
 
   'espelho-redondo'(g, { l, p }, mat) {
     const r = l / 2
     malha(g, new THREE.CylinderGeometry(r, r, p, 64), mat('moldura'), 0, r, 0).rotation.x = Math.PI / 2
     malha(g, new THREE.CylinderGeometry(r - 0.015, r - 0.015, 0.004, 64), fixos.espelho, 0, r, p / 2).rotation.x = Math.PI / 2
+    superficieEspelho(g, new THREE.CircleGeometry(r - 0.015, 64), 0, r, p / 2 + 0.0025)
   },
 
   box(g, { l, p, a }, mat) {
@@ -317,7 +420,7 @@ const construtores: Record<string, Construtor> = {
     // Chuveiro de teto saindo da parede do fundo.
     caixa(g, 0.02, 0.02, 0.32, m, l / 4, a - 0.12, -p / 2 + 0.16, 0.008)
     malha(g, new THREE.CylinderGeometry(0.11, 0.11, 0.012, 32), m, l / 4, a - 0.13, -p / 2 + 0.32)
-    cilindro(g, 0.035, 0.035, 0.02, m, l / 4, 1.05, -p / 2 + 0.01).rotation.x = Math.PI / 2
+    deitado(g, 0.035, 0.035, 0.02, m, l / 4, 1.06, -p / 2 + 0.01, 28, 'x')
   },
 
   banheira(g, { l, p, a }, mat) {
@@ -332,7 +435,7 @@ const construtores: Record<string, Construtor> = {
     const m = mat('metal')
     caixa(g, l, a, p, m, 0, 0, 0, 0.015)
     caixa(g, l - 0.04, 0.09, 0.006, variante(m, -0.15), 0, a - 0.11, p / 2, 0.003)
-    cilindro(g, 0.025, 0.025, 0.02, fixos.cromado, l / 2 - 0.08, a - 0.065, p / 2 + 0.002).rotation.x = Math.PI / 2
+    deitado(g, 0.025, 0.025, 0.02, fixos.cromado, l / 2 - 0.08, a - 0.055, p / 2 + 0.002, 28, 'x')
     malha(g, new THREE.TorusGeometry(0.17, 0.028, 12, 48), fixos.cromado, 0, a * 0.42, p / 2 + 0.01)
     malha(g, new THREE.CylinderGeometry(0.15, 0.15, 0.01, 48), fixos.vidroPreto, 0, a * 0.42, p / 2 + 0.008).rotation.x = Math.PI / 2
   },
@@ -393,15 +496,23 @@ const construtores: Record<string, Construtor> = {
     const fundo = acabamentoDe({ nome: '', hex: agua }, 'pastilha')
     const pastilha = caixa(g, l - 2 * b, 0.004, p - 2 * b, fundo, 0, 0.004, 0, 0)
     pastilha.castShadow = false
+    // Lâmina d'água: ondulação leve que quebra o reflexo do céu e deixa ver a pastilha do fundo.
     const espelho = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(agua).lerp(new THREE.Color('#ffffff'), 0.15),
-      roughness: 0.04,
+      color: new THREE.Color(agua).lerp(new THREE.Color('#0d4a5a'), 0.25),
+      roughness: 0.02,
+      metalness: 0,
       clearcoat: 1,
+      clearcoatRoughness: 0.02,
+      normalMap: ondasAgua(),
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      clearcoatNormalMap: ondasAgua(),
+      clearcoatNormalScale: new THREE.Vector2(0.8, 0.8),
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.62,
       depthWrite: false,
     })
-    caixa(g, l - 2 * b, 0.004, p - 2 * b, espelho, 0, 0.028, 0, 0)
+    espelho.userData.reflexo = 1.6
+    malha(g, new THREE.PlaneGeometry(l - 2 * b, p - 2 * b).rotateX(-Math.PI / 2), espelho, 0, 0.03, 0).castShadow = false
     // Escada de inox numa das bordas.
     for (const dx of [-0.25, 0.25]) {
       const tubo = malha(g, new THREE.TorusGeometry(0.16, 0.014, 8, 20, Math.PI), fixos.cromado, l / 2 - b - 0.6 + dx, 0.05, p / 2 - b - 0.02)
@@ -420,7 +531,7 @@ const construtores: Record<string, Construtor> = {
       caixa(g, 0.05, 0.2, 0.05, e, (x * (l - 0.08)) / 2, 0, (z * (p - 0.1)) / 2, 0.004)
     caixa(g, l, 0.06, p, e, 0, 0.2, 0, 0.006)
     const assento = p * 0.62
-    caixa(g, l - 0.04, 0.07, assento, mat('tecido'), 0, 0.26, p / 2 - assento / 2, 0.03)
+    estofado(g, l - 0.04, 0.07, assento, mat('tecido'), 0, 0.26, p / 2 - assento / 2, 0.03, 0.012)
     const encosto = p - assento - 0.02
     const ang = 0.75
     const z0 = p / 2 - assento
@@ -464,7 +575,7 @@ const construtores: Record<string, Construtor> = {
     ])
       caixa(g, 0.03, 0.44, 0.03, e, x * (l / 2 - 0.03), 0, z * (p / 2 - 0.04), 0.003)
     caixa(g, l, 0.03, p - 0.04, e, 0, 0.42, 0, 0.004)
-    caixa(g, l - 0.04, 0.05, p - 0.1, mat('tecido'), 0, 0.45, 0.02, 0.02)
+    estofado(g, l - 0.04, 0.05, p - 0.1, mat('tecido'), 0, 0.45, 0.02, 0.022, 0.012)
     for (const x of [-1, 1]) caixa(g, 0.03, a - 0.45, 0.03, e, x * (l / 2 - 0.03), 0.45, -p / 2 + 0.04, 0.003)
     caixa(g, l, 0.2, 0.025, e, 0, a - 0.22, -p / 2 + 0.04, 0.006)
   },
@@ -478,18 +589,19 @@ const construtores: Record<string, Construtor> = {
       [-1, 1],
       [1, 1],
     ])
-      cilindro(g, 0.018, 0.012, 0.1, mat('pes'), x * (l / 2 - 0.08), 0, z * (p / 2 - 0.08), 12)
-    caixa(g, l, 0.2, p, t, 0, 0.1, 0, 0.03)
-    caixa(g, braco, 0.52, p, t, -l / 2 + braco / 2, 0.1, 0, 0.05)
-    caixa(g, braco, 0.52, p, t, l / 2 - braco / 2, 0.1, 0, 0.05)
-    caixa(g, l - braco * 2, a - 0.3, 0.2, t, 0, 0.3, -p / 2 + 0.1, 0.05)
+      cilindro(g, 0.02, 0.012, 0.1, mat('pes'), x * (l / 2 - 0.08), 0, z * (p / 2 - 0.08), 14)
+    // Base, braços e encosto fixo: estofado firme, quase sem estufar.
+    estofado(g, l, 0.2, p, t, 0, 0.1, 0, 0.03, 0.004)
+    for (const lado of [-1, 1]) estofado(g, braco, 0.52, p, t, lado * (l / 2 - braco / 2), 0.1, 0, 0.07, 0.012)
+    estofado(g, l - braco * 2 + 0.02, a - 0.3, 0.17, t, 0, 0.3, -p / 2 + 0.085, 0.05, 0.008)
     const n = l > 1.9 ? 3 : 2
     const lc = (l - braco * 2) / n
     for (let i = 0; i < n; i++) {
       const x = -l / 2 + braco + lc * (i + 0.5)
-      caixa(g, lc - 0.012, 0.14, p - 0.26, t, x, 0.3, 0.11, 0.06)
-      const enc = caixa(g, lc - 0.02, 0.42, 0.16, variante(t, 0.04), x, 0.4, -p / 2 + 0.27, 0.07)
-      enc.rotation.x = -0.12
+      // Assento e almofada do encosto, cheios no meio e afundando nas costuras.
+      estofado(g, lc - 0.008, 0.15, p - 0.26, t, x, 0.3, 0.11, 0.055, 0.028)
+      const enc = estofado(g, lc - 0.016, 0.44, 0.17, variante(t, 0.04), x, 0.4, -p / 2 + 0.255, 0.075, 0.03)
+      enc.rotation.x = -0.13
     }
     // Almofadas soltas nos cantos, em linho e num tom mais escuro do tecido.
     const linho = acabamentoDe({ nome: '', hex: '#e9e2d4', textura: 'tecido' })
@@ -499,8 +611,8 @@ const construtores: Record<string, Construtor> = {
       [1, escura, -0.2],
       [-0.62, escura, 0.12],
     ] as const) {
-      const a2 = almofada(g, 0.42, mat, (lado * (l - braco * 2)) / 2 + -lado * 0.25, 0.47, -p / 2 + 0.4)
-      a2.rotation.set(-0.25, giro, 0)
+      const a2 = almofada(g, 0.42, mat, (lado * (l - braco * 2)) / 2 + -lado * 0.25, 0.49, -p / 2 + 0.4)
+      a2.rotation.set(-0.25, giro, lado * 0.05)
     }
   },
 
@@ -603,7 +715,7 @@ const construtores: Record<string, Construtor> = {
     esfera(g, l / 2, mat('tecido'), 0, a - 0.05, 0).scale.set(1, 0.12, 1)
   },
 
-  'cama-casal'(g, { l, p, a }, mat) {
+  'cama-casal'(g, { l, p, a }, mat, r) {
     const e = mat('estrutura')
     for (const [x, z] of [
       [-1, -1],
@@ -612,21 +724,30 @@ const construtores: Record<string, Construtor> = {
       [1, 1],
     ])
       caixa(g, 0.06, 0.1, 0.06, e, x * (l / 2 - 0.06), 0, z * (p / 2 - 0.08), 0.005)
-    caixa(g, l, 0.25, p - 0.06, e, 0, 0.1, 0.03, 0.008)
-    caixa(g, l + 0.08, a, 0.06, e, 0, 0, -p / 2 + 0.03, 0.01)
-    caixa(g, l - 0.04, 0.24, p - 0.12, fixos.colchao, 0, 0.35, 0.04, 0.05)
+    caixa(g, l, 0.25, p - 0.06, e, 0, 0.1, 0.03, 0.01)
+    caixa(g, l + 0.08, a, 0.06, e, 0, 0, -p / 2 + 0.03, 0.012)
+    // Colchão com tampo levemente abaulado.
+    estofado(g, l - 0.04, 0.24, p - 0.12, fixos.colchao, 0, 0.35, 0.04, 0.05, 0.012)
     const roupa = mat('roupa')
-    caixa(g, l + 0.02, 0.05, p * 0.66, roupa, 0, 0.56, p / 2 - p * 0.33 + 0.01, 0.025)
-    caixa(g, l + 0.04, 0.3, 0.02, roupa, 0, 0.3, p / 2 + 0.005, 0.01)
-    caixa(g, 0.02, 0.28, p * 0.64, roupa, -l / 2 - 0.004, 0.32, p / 2 - p * 0.33, 0.01)
-    caixa(g, 0.02, 0.28, p * 0.64, roupa, l / 2 + 0.004, 0.32, p / 2 - p * 0.33, 0.01)
-    caixa(g, l + 0.03, 0.06, 0.25, variante(roupa, 0.3), 0, 0.57, -p / 2 + p * 0.34 + 0.12, 0.025)
-    for (const x of [-1, 1]) {
-      const trav = caixa(g, l / 2 - 0.08, 0.13, 0.4, fixos.colchao, (x * l) / 4, 0.6, -p / 2 + 0.3, 0.05)
-      trav.rotation.x = -0.35
-      almofada(g, 0.42, variante(roupa, -0.15), (x * l) / 5, 0.72, -p / 2 + 0.52).rotation.set(-0.45, x * 0.08, 0)
+    const dupla = (m: Mat) => {
+      const c = (m as THREE.MeshStandardMaterial).clone()
+      c.side = THREE.DoubleSide
+      return c
     }
-    almofada(g, 0.36, variante(roupa, 0.25), 0, 0.7, -p / 2 + 0.6).rotation.set(-0.4, 0, 0)
+    // Edredom cobrindo dois terços do colchão, caindo pelos lados e pelos pés, e o lençol dobrado por cima.
+    const topo = 0.605
+    const frente = p / 2 - 0.02
+    const comp = p * 0.66
+    malha(g, geoManta(l - 0.02, comp, 0.3, r), dupla(roupa), 0, topo, frente - comp / 2)
+    const dobra = 0.26
+    malha(g, geoManta(l - 0.01, dobra, 0.12, r, false), dupla(variante(roupa, 0.32)), 0, topo + 0.012, frente - comp + dobra / 2)
+    // Travesseiros deitados e encostados na cabeceira, e almofadas na frente deles.
+    for (const x of [-1, 1]) {
+      const trav = almofada(g, l / 2 - 0.1, fixos.colchao, (x * l) / 4, 0.68, -p / 2 + 0.3, 0.17, 0.46)
+      trav.rotation.set(-Math.PI / 2 + 0.42, 0, x * 0.03)
+      almofada(g, 0.44, variante(roupa, -0.15), (x * l) / 5, 0.8, -p / 2 + 0.5).rotation.set(-0.45, x * 0.1, x * 0.04)
+    }
+    almofada(g, 0.36, variante(roupa, 0.25), 0, 0.76, -p / 2 + 0.6, 0.14).rotation.set(-0.4, 0, 0)
   },
 
   'criado-mudo'(g, { l, p, a }, mat) {
@@ -665,8 +786,11 @@ const construtores: Record<string, Construtor> = {
     const roupas = ['#2b2b2d', '#efece6', '#44566b', '#b0603a', '#d8c6a9', '#6f7d5c', '#c9a043', '#9a9894', '#d8b1a4', '#1f2a44']
     for (let x = -l / 2 + e + 0.04; x < l / 2 - e - 0.03; x += 0.035 + r() * 0.03) {
       const comp = 0.55 + r() * 0.5
-      const peca = caixa(g, 0.02, comp, p * 0.72, padrao(roupas[Math.floor(r() * roupas.length)], 0.9), x, prat - 0.08 - comp, 0, 0.008)
-      peca.rotation.z = (r() - 0.5) * 0.06
+      const peca = malha(g, geoRoupa(comp, p * 0.72, r), tecidoRoupa(roupas[Math.floor(r() * roupas.length)]), x, prat - 0.075, 0)
+      peca.rotation.set((r() - 0.5) * 0.04, (r() - 0.5) * 0.12, (r() - 0.5) * 0.05)
+      // Cabide: gancho na barra e ombreiras.
+      const gancho = malha(g, new THREE.TorusGeometry(0.014, 0.0022, 6, 14, Math.PI * 1.3), fixos.cromado, x, prat - 0.06, 0.008)
+      gancho.rotation.set(0, Math.PI / 2, Math.PI * 0.85)
     }
   },
 
@@ -710,6 +834,7 @@ const construtores: Record<string, Construtor> = {
     const grupo = new THREE.Group()
     caixa(grupo, l, a, p * 0.5, mat('moldura'), 0, 0, 0, 0.004)
     caixa(grupo, l - 0.04, a - 0.04, 0.004, fixos.espelho, 0, 0.02, p * 0.25, 0)
+    superficieEspelho(grupo, new THREE.PlaneGeometry(l - 0.04, a - 0.04), 0, a / 2, p * 0.25 + 0.0025)
     grupo.rotation.x = -0.06
     grupo.position.z = p * 0.2
     g.add(grupo)
@@ -782,12 +907,17 @@ const construtores: Record<string, Construtor> = {
 
   arbusto(g, { l, p, a }, mat, r) {
     const f = mat('folhas')
+    const ramos = [ramoMat(f, 0), ramoMat(f, 0.15), ramoMat(f, -0.2)]
     const n = Math.max(1, Math.round(l / 0.5))
     for (let i = 0; i < n; i++) {
       const x = -l / 2 + (l / n) * (i + 0.5)
       for (let k = 0; k < 3; k++) {
         const raio = Math.min(a, p, l / n) * (0.45 + r() * 0.2)
-        tufo(g, raio, folhagemMat(f, (r() - 0.5) * 0.3), x + (r() - 0.5) * 0.15, raio * 0.75 + r() * 0.1, (r() - 0.5) * p * 0.3, r)
+        const cx = x + (r() - 0.5) * 0.15
+        const cy = raio * 0.75 + r() * 0.1
+        const cz = (r() - 0.5) * p * 0.3
+        tufo(g, raio * 0.75, folhagemMat(f, -0.4), cx, cy, cz, r)
+        ramagem(g, ramos[k % ramos.length], r, cx, cy, cz, raio, raio * 0.8, raio)
       }
     }
   },
@@ -879,7 +1009,7 @@ const construtores: Record<string, Construtor> = {
   arandela(g, { l, p, a }, mat) {
     const m = mat('metal')
     caixa(g, 0.07, 0.12, 0.012, m, 0, a / 2 - 0.06, -p / 2 + 0.006, 0.003)
-    cilindro(g, 0.006, 0.006, p * 0.6, m, 0, a / 2, -p / 4, 8).rotation.x = Math.PI / 2
+    deitado(g, 0.006, 0.006, p * 0.6, m, 0, a / 2, -p / 4, 8, 'x')
     const cm = padrao('#efe8da', 0.9).clone()
     cm.side = THREE.DoubleSide
     cm.emissive = new THREE.Color('#ffcf8a')
@@ -932,9 +1062,9 @@ const construtores: Record<string, Construtor> = {
     const m = mat('metal')
     for (const x of [-1, 1]) {
       caixa(g, 0.02, 0.05, 0.02, m, x * (l / 2 - 0.01), a - 0.05, -p / 2 + 0.01, 0.004)
-      cilindro(g, 0.008, 0.008, p * 0.6, m, x * (l / 2 - 0.01), a - 0.025, -p / 4, 10).rotation.x = Math.PI / 2
+      deitado(g, 0.008, 0.008, p * 0.6, m, x * (l / 2 - 0.01), a - 0.025, -p / 4, 10, 'x')
     }
-    cilindro(g, 0.009, 0.009, l, m, 0, a - 0.025, p / 4 - 0.01, 12).rotation.z = Math.PI / 2
+    deitado(g, 0.009, 0.009, l, m, 0, a - 0.025, p / 4 - 0.01, 12, 'z')
     // Toalha dobrada ao meio sobre a barra.
     const t = mat('tecido')
     const toalha = l * 0.75
@@ -963,7 +1093,7 @@ const construtores: Record<string, Construtor> = {
     ])
       cilindro(g, 0.014, 0.018, a - 0.12, e, x * (l / 2 - 0.05), 0, z * (p / 2 - 0.05), 12)
     caixa(g, l, 0.03, p, e, 0, a - 0.14, 0, 0.004)
-    caixa(g, l - 0.01, 0.11, p - 0.01, mat('tecido'), 0, a - 0.11, 0, 0.03)
+    estofado(g, l - 0.01, 0.11, p - 0.01, mat('tecido'), 0, a - 0.11, 0, 0.035, 0.015)
   },
 
   poste(g, { l, a }, mat) {
@@ -972,6 +1102,50 @@ const construtores: Record<string, Construtor> = {
     caixa(g, 0.1, 0.1, 0.1, fixos.luz, 0, a - 0.12, 0, 0.004).castShadow = false
     caixa(g, 0.14, 0.02, 0.14, mat('metal'), 0, a - 0.02, 0, 0.003)
   },
+}
+
+/**
+ * Roupa pendurada vista de lado: ombros caídos, gola, barra um pouco aberta e bordas macias (extrusão
+ * com chanfro). O contorno fica no plano y-z, com o topo (cabide) em y = 0.
+ */
+function geoRoupa(comp: number, largura: number, r: () => number) {
+  const h = largura / 2
+  const ombro = 0.06 + r() * 0.03
+  const abre = (r() - 0.2) * 0.04
+  const s = new THREE.Shape()
+  s.moveTo(-0.035, 0)
+  s.quadraticCurveTo(-h * 0.6, -0.01, -h, -ombro)
+  s.lineTo(-h - abre * 0.4, -comp * 0.5)
+  s.lineTo(-h - abre, -comp)
+  s.quadraticCurveTo(0, -comp - 0.012, h + abre, -comp)
+  s.lineTo(h + abre * 0.4, -comp * 0.5)
+  s.lineTo(h, -ombro)
+  s.quadraticCurveTo(h * 0.6, -0.01, 0.035, 0)
+  s.quadraticCurveTo(0, -0.025, -0.035, 0)
+  const esp = 0.006 + r() * 0.006
+  const geo = new THREE.ExtrudeGeometry(s, { depth: esp, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.004, bevelSegments: 2, curveSegments: 6 })
+  geo.translate(0, 0, -esp / 2)
+  geo.rotateY(Math.PI / 2)
+  geo.deleteAttribute('uv')
+  return geo
+}
+
+/** Tecido das roupas (foto quando já carregou), guardado junto dos materiais fixos para não ser liberado. */
+function tecidoRoupa(cor: string) {
+  const foto = texturaFotoNaCor('movel-tecido', cor, 512)
+  const chave = `roupa${cor}${foto ? 'f' : ''}`
+  let m = padroes.get(chave)
+  if (!m) {
+    const t = acabamentoDe({ nome: '', hex: cor, textura: 'tecido' })
+    // Tecido de roupa: trama bem mais fina que a de estofado.
+    if (t.map && foto) {
+      t.map = t.map.clone()
+      t.map.repeat.multiplyScalar(2.2)
+      t.map.needsUpdate = true
+    }
+    padroes.set(chave, (m = t))
+  }
+  return m
 }
 
 /** Folhagem num tom próximo da cor escolhida, com um leve brilho de folha. */
@@ -1006,13 +1180,130 @@ function tufo(g: THREE.Group, raio: number, mat: Mat, x: number, y: number, z: n
 function copa(g: THREE.Group, base: Mat, r: () => number, raio: number, y0: number, y1: number, n: number) {
   const meio = (y0 + y1) / 2
   const altura = y1 - y0
+  const folhas = [ramoMat(base, -0.05), ramoMat(base, 0.12), ramoMat(base, -0.22)]
   for (let i = 0; i < n; i++) {
     const ang = r() * Math.PI * 2
     const d = r() * raio * 0.55
     const tam = Math.min(raio * (0.38 + r() * 0.28), altura * 0.4)
     const y = Math.min(meio + (r() - 0.5) * altura * 0.5, y1 - tam * 0.7)
-    tufo(g, tam, folhagemMat(base, (r() - 0.5) * 0.35), Math.cos(ang) * d, y, Math.sin(ang) * d, r)
+    const x = Math.cos(ang) * d
+    const z = Math.sin(ang) * d
+    // Miolo escuro (sombra dentro da copa) coberto por ramos de folhas recortadas.
+    tufo(g, tam * 0.72, folhagemMat(base, -0.45), x, y, z, r)
+    ramagem(g, folhas[i % folhas.length], r, x, y, z, tam, tam * 0.85, tam)
   }
+}
+
+let spriteRamo: THREE.CanvasTexture | null = null
+/** Ramo de folhas recortado (fundo transparente), em tons de cinza: a cor vem do material. */
+function texturaRamo() {
+  if (spriteRamo) return spriteRamo
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const g = c.getContext('2d')!
+  const r = sorteio(5)
+  for (let k = 0; k < 42; k++) {
+    const ang = r() * Math.PI * 2
+    const dist = Math.sqrt(r()) * 85
+    const comp = 30 + r() * 24
+    const larg = comp * 0.4
+    const v = Math.round(140 + r() * 115)
+    g.save()
+    g.translate(128 + Math.cos(ang) * dist, 128 + Math.sin(ang) * dist)
+    g.rotate(ang + Math.PI / 2 + (r() - 0.5) * 1.2)
+    g.fillStyle = `rgb(${v},${v},${v})`
+    g.beginPath()
+    g.moveTo(0, 0)
+    g.quadraticCurveTo(larg, comp * 0.45, 0, comp)
+    g.quadraticCurveTo(-larg, comp * 0.45, 0, 0)
+    g.fill()
+    g.strokeStyle = 'rgba(0,0,0,0.22)'
+    g.lineWidth = 1.2
+    g.beginPath()
+    g.moveTo(0, 2)
+    g.lineTo(0, comp - 4)
+    g.stroke()
+    g.restore()
+  }
+  spriteRamo = new THREE.CanvasTexture(c)
+  spriteRamo.colorSpace = THREE.SRGBColorSpace
+  spriteRamo.anisotropy = 4
+  return spriteRamo
+}
+
+/** Material dos ramos: folhas recortadas por transparência (sem ordenar), na cor escolhida para as folhas. */
+function ramoMat(base: Mat, t: number) {
+  const m = new THREE.MeshStandardMaterial({
+    color: (variante(base, t) as THREE.MeshStandardMaterial).color,
+    map: texturaRamo(),
+    alphaTest: 0.5,
+    roughness: 0.6,
+  })
+  m.shadowSide = THREE.DoubleSide
+  return m
+}
+
+/**
+ * Ramos espalhados na casca de um elipsoide, virados para fora (com inclinação aleatória). As normais
+ * apontam para fora do volume, então a copa inteira recebe luz como uma massa macia, sem parecer escamas.
+ */
+function ramagem(g: THREE.Group, mat: Mat, r: () => number, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number) {
+  const area = 4 * Math.PI * ((rx + ry + rz) / 3) ** 2
+  const tam = Math.max(0.12, Math.min(0.45, ((rx + ry + rz) / 3) * 0.55))
+  const n = Math.max(14, Math.min(140, Math.round((area / (tam * tam)) * 1.6)))
+  const geos: THREE.BufferGeometry[] = []
+  const fora = new THREE.Vector3()
+  const centro = new THREE.Vector3(cx, cy, cz)
+  for (let i = 0; i < n; i++) {
+    fora.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1)
+    if (fora.lengthSq() < 0.01) continue
+    fora.normalize()
+    const casca = 0.7 + r() * 0.35
+    const p = new THREE.PlaneGeometry(tam * (0.75 + r() * 0.5), tam * (0.75 + r() * 0.5))
+    // Vira o ramo para fora, com um giro e uma inclinação qualquer.
+    const olhar = fora.clone().add(new THREE.Vector3(r() - 0.5, r() - 0.3, r() - 0.5).multiplyScalar(1.1)).normalize()
+    p.rotateZ(r() * Math.PI * 2)
+    p.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), olhar))
+    p.translate(cx + fora.x * rx * casca, cy + fora.y * ry * casca, cz + fora.z * rz * casca)
+    geos.push(p)
+  }
+  const geo = mergeGeometries(geos)
+  geos.forEach((x) => x.dispose())
+  if (!geo) return
+  const pos = geo.getAttribute('position')
+  const nor = geo.getAttribute('normal')
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).sub(centro)
+    v.set(v.x / rx, v.y / ry + 0.35, v.z / rz).normalize()
+    nor.setXYZ(i, v.x, v.y, v.z)
+  }
+  const m = new THREE.Mesh(geo, mat)
+  m.castShadow = true
+  m.receiveShadow = true
+  g.add(m)
+}
+
+let ondas: THREE.Texture | null = null
+/** Ondulação da água: relevo suave tirado de manchas desfocadas. */
+function ondasAgua() {
+  if (ondas) return ondas
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const g = c.getContext('2d')!
+  g.fillStyle = '#808080'
+  g.fillRect(0, 0, 256, 256)
+  const r = sorteio(19)
+  for (let k = 0; k < 160; k++) {
+    const v = Math.round(60 + r() * 140)
+    g.fillStyle = `rgba(${v},${v},${v},0.35)`
+    g.beginPath()
+    g.ellipse(r() * 256, r() * 256, 6 + r() * 26, 4 + r() * 14, r() * Math.PI, 0, Math.PI * 2)
+    g.fill()
+  }
+  ondas = mapasDeRelevo(c, { forca: 1.4, aspereza: 0.05, suavizar: 6 }).normal
+  ondas.repeat.setScalar(1 / 1.6)
+  return ondas
 }
 
 /** Folha lanceolada, curvada para fora (comprimento no eixo +Y antes de girar). */
@@ -1051,11 +1342,122 @@ function folhas(g: THREE.Group, base: Mat, r: () => number, raio: number, y0: nu
   }
 }
 
-/** Almofada fofa: caixa bem arredondada e achatada nas pontas. */
-function almofada(g: THREE.Group, lado: number, mat: Mat, x: number, y: number, z: number) {
-  const m = malha(g, new RoundedBoxGeometry(lado, lado, 0.14, 4, 0.06), mat, x, y, z)
-  m.scale.set(1, 1, 1)
-  return m
+/**
+ * Caixa arredondada subdividida por igual (a RoundedBoxGeometry só tem vértices nas quinas, então não dá
+ * para estufar o meio das faces). Sem UV nem normais: quem usa deforma e depois recalcula.
+ */
+function caixaMacia(l: number, a: number, p: number, raio: number) {
+  const r = Math.max(0.002, Math.min(raio, Math.min(l, a, p) / 2 - 0.0005))
+  const QUINA = 4
+  const segs = (L: number) => QUINA * 2 + Math.min(14, Math.max(1, Math.ceil((L - 2 * r) / 0.07)))
+  const [nx, ny, nz] = [segs(l), segs(a), segs(p)]
+  let geo: THREE.BufferGeometry = new THREE.BoxGeometry(1, 1, 1, nx, ny, nz)
+  geo.deleteAttribute('uv')
+  geo.deleteAttribute('normal')
+  geo = mergeVertices(geo)
+  // Quatro divisões na faixa da quina, o resto igual no meio.
+  const eixo = (c: number, n: number, L: number) => {
+    const i = Math.round((c + 0.5) * n)
+    const meio = L / 2 - r
+    if (i <= QUINA) return -L / 2 + (r * i) / QUINA
+    if (i >= n - QUINA) return L / 2 - (r * (n - i)) / QUINA
+    return -meio + ((2 * meio) * (i - QUINA)) / (n - 2 * QUINA)
+  }
+  const pos = geo.getAttribute('position')
+  const v = new THREE.Vector3()
+  const dentro = new THREE.Vector3()
+  const meia = new THREE.Vector3(l / 2 - r, a / 2 - r, p / 2 - r)
+  for (let i = 0; i < pos.count; i++) {
+    v.set(eixo(pos.getX(i), nx, l), eixo(pos.getY(i), ny, a), eixo(pos.getZ(i), nz, p))
+    // Arredonda: o ponto vai para a superfície da "caixa inflada" de raio r em volta do miolo.
+    dentro.copy(v).clamp(meia.clone().negate(), meia)
+    const d = v.clone().sub(dentro)
+    if (d.lengthSq() > 1e-12) v.copy(dentro).add(d.setLength(r))
+    pos.setXYZ(i, v.x, v.y, v.z)
+  }
+  return geo
+}
+
+/**
+ * Estofado com a base em `y`: espuma sob tecido, cantos bem redondos e o tampo e a frente estufados no meio
+ * (presos nas costuras). `estufa` em metros.
+ */
+function estofado(g: THREE.Group, l: number, a: number, p: number, mat: Mat, x = 0, y = 0, z = 0, raio = 0.04, estufa = 0.02) {
+  const geo = caixaMacia(l, a, p, raio)
+  const pos = geo.getAttribute('position')
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i)
+    const py = pos.getY(i)
+    const pz = pos.getZ(i)
+    const u = Math.min(1, Math.abs(px / (l / 2)))
+    const v = py / (a / 2)
+    const w = pz / (p / 2)
+    const k = 1 - u ** 2
+    const topo = Math.max(0, v) ** 3 * k * (1 - w * w)
+    const frente = Math.max(0, w) ** 3 * k * (1 - v * v)
+    pos.setXYZ(i, px, py + estufa * topo, pz + estufa * 0.7 * frente)
+  }
+  geo.computeVertexNormals()
+  return malha(g, geo, mat, x, y + a / 2, z)
+}
+
+/** Almofada de verdade: cheia no meio, fina e beliscada nas pontas, com os lados levemente côncavos. */
+function almofada(g: THREE.Group, lado: number, mat: Mat, x: number, y: number, z: number, espessura = 0.16, altura = lado) {
+  const geo = caixaMacia(lado, altura, espessura, espessura / 2)
+  const pos = geo.getAttribute('position')
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i)
+    const py = pos.getY(i)
+    const u = px / (lado / 2)
+    const v = py / (altura / 2)
+    const cheio = Math.sqrt(Math.max(0, (1 - u ** 4) * (1 - v ** 4)))
+    pos.setXYZ(i, px * (1 - 0.07 * v * v), py * (1 - 0.07 * u * u), pos.getZ(i) * (0.18 + 0.82 * cheio))
+  }
+  geo.computeVertexNormals()
+  return malha(g, geo, mat, x, y, z)
+}
+
+/**
+ * Manta (edredom) caindo pelos lados e pela frente de um colchão `l` × `p`: plano subdividido, dobrado
+ * nas bordas com um raio macio, com rugas leves no tampo e ondas na parte que cai. Topo em y = 0.
+ */
+function geoManta(l: number, p: number, queda: number, r: () => number, frente = true) {
+  const W = l + 2 * queda
+  const D = p + (frente ? queda : 0)
+  const geo = new THREE.PlaneGeometry(W, D, Math.round(W * 40), Math.round(D * 40)).rotateX(-Math.PI / 2)
+  if (frente) geo.translate(0, 0, queda / 2)
+  const pos = geo.getAttribute('position')
+  const R = 0.05
+  const [f1, f2, f3] = [r() * 6, r() * 6, r() * 6]
+  // Distância percorrida além da borda vira (avanço, queda) ao longo de um quarto de círculo e depois reto.
+  const dobra = (s: number) => {
+    if (s <= 0) return [s, 0]
+    const arco = (R * Math.PI) / 2
+    if (s <= arco) return [R * Math.sin(s / R), R * (1 - Math.cos(s / R))]
+    return [R, R + s - arco]
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i)
+    const z = pos.getZ(i)
+    const sx = Math.abs(x) - l / 2
+    const sz = z - p / 2
+    const [ax, qx] = dobra(sx)
+    const [az, qz] = dobra(sz)
+    const cai = Math.max(qx, qz)
+    const nx = sx > 0 ? Math.sign(x) * (l / 2 + ax) : x
+    const nz = sz > 0 ? p / 2 + az : z
+    // Rugas no tampo; na parte que cai, ondas que crescem para baixo.
+    const ruga = 0.006 * Math.sin(x * 9 + f1) * Math.sin(z * 7 + f2) + 0.003 * Math.sin((x + z) * 23 + f3)
+    const onda = Math.min(1, cai / 0.25) * 0.018
+    pos.setXYZ(
+      i,
+      nx + (sx > 0 ? Math.sign(x) * onda * Math.sin(z * 12 + f2) : 0),
+      -cai + ruga * Math.max(0, 1 - cai / 0.03),
+      nz + (sz > 0 ? onda * Math.sin(x * 11 + f3) : 0),
+    )
+  }
+  geo.computeVertexNormals()
+  return geo
 }
 
 /**
@@ -1065,9 +1467,14 @@ function almofada(g: THREE.Group, lado: number, mat: Mat, x: number, y: number, 
 function fundir(g: THREE.Group) {
   g.updateMatrixWorld(true)
   const grupos = new Map<string, { mat: Mat; sombra: boolean; geos: THREE.BufferGeometry[] }>()
+  const espelhos: THREE.Mesh[] = []
   g.traverse((o) => {
     const m = o as THREE.Mesh
     if (!m.isMesh || Array.isArray(m.material)) return
+    if (m.userData.espelho) {
+      espelhos.push(m)
+      return
+    }
     let geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()
     for (const nome of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(nome)) geo.deleteAttribute(nome)
     if (!geo.getAttribute('uv')) geo = projetarUV(geo)
@@ -1086,6 +1493,10 @@ function fundir(g: THREE.Group) {
     m.castShadow = sombra
     m.receiveShadow = true
     g.add(m)
+  }
+  for (const e of espelhos) {
+    e.matrixWorld.decompose(e.position, e.quaternion, e.scale)
+    g.add(e)
   }
 }
 
@@ -1171,14 +1582,19 @@ export function descartarPeca(obj: THREE.Object3D) {
 let estudio: { renderer: THREE.WebGLRenderer; cena: THREE.Scene; camera: THREE.PerspectiveCamera } | null = null
 const miniaturas = new Map<string, string>()
 
+/** A miniatura, se já foi gerada (sem gerar agora). */
+export const miniaturaGuardada = (slug: string) => miniaturas.get(slug)
+
 /** Foto da peça para o catálogo do editor, renderizada uma vez e guardada. */
-export function miniaturaPeca(slug: string) {
+export async function miniaturaPeca(slug: string) {
   if (miniaturas.has(slug)) return miniaturas.get(slug)!
   const peca = buscarPeca(slug)
   if (!peca) return ''
   if (!estudio) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
     renderer.setSize(240, 240)
+    // Em produção, não espera o log de cada shader (trava a página).
+    renderer.debug.checkShaderErrors = !import.meta.env.PROD
     renderer.toneMapping = THREE.NeutralToneMapping
     const cena = new THREE.Scene()
     const pmrem = new THREE.PMREMGenerator(renderer)
@@ -1200,6 +1616,12 @@ export function miniaturaPeca(slug: string) {
   const dir = plano ? new THREE.Vector3(0.4, 1.4, 1).normalize() : new THREE.Vector3(0.7, 0.45, 1).normalize()
   camera.position.copy(centro).addScaledVector(dir, (raio / Math.sin(THREE.MathUtils.degToRad(15))) * 0.92)
   camera.lookAt(centro)
+  // Compila os shaders em paralelo antes de desenhar: sem isso, cada peça nova travaria a página um instante.
+  try {
+    await renderer.compileAsync(cena, camera)
+  } catch {
+    // Sem compilação assíncrona: compila ao desenhar.
+  }
   renderer.render(cena, camera)
   const url = renderer.domElement.toDataURL('image/png')
   cena.remove(obj)

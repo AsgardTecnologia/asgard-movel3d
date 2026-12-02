@@ -14,6 +14,8 @@ type Config = {
   relevo: number
   /** Multiplica a rugosidade da foto (< 1 deixa mais polido). */
   aspereza: number
+  /** Pasta da foto em `public/texturas`, quando é a mesma de outro revestimento (padrão: o próprio nome). */
+  pasta?: string
 }
 
 const CONFIG: Record<string, Config> = {
@@ -27,9 +29,20 @@ const CONFIG: Record<string, Config> = {
   'parede-marmore': { metros: 1.5, contraste: 1, relevo: 0.3, aspereza: 0.4 },
   'parede-cimento': { metros: 2, contraste: 0.7, relevo: 0.8, aspereza: 1 },
   'parede-lisa': { metros: 1, contraste: 0.18, relevo: 0.35, aspereza: 1 },
+  // Teto: o mesmo reboco pintado, mais apagado.
+  teto: { metros: 1.2, contraste: 0.1, relevo: 0.25, aspereza: 1, pasta: 'parede-lisa' },
+  grama: { metros: 2.5, contraste: 1.45, relevo: 1.2, aspereza: 1 },
+  // Acabamentos das peças de ambientação (marcenaria, estofados, alvenaria).
+  'movel-madeira': { metros: 1.83, contraste: 0.9, relevo: 0.5, aspereza: 0.75 },
+  'movel-tecido': { metros: 0.27, contraste: 0.55, relevo: 0.9, aspereza: 1 },
+  'movel-marmore': { metros: 1.5, contraste: 1, relevo: 0.25, aspereza: 0.35, pasta: 'parede-marmore' },
+  'movel-cimento': { metros: 2, contraste: 0.7, relevo: 0.7, aspereza: 1, pasta: 'parede-cimento' },
+  'movel-tijolo': { metros: 1, contraste: 1, relevo: 1.4, aspereza: 1, pasta: 'parede-tijolinho' },
+  'movel-pedra': { metros: 2, contraste: 1, relevo: 1.4, aspereza: 1, pasta: 'parede-pedra' },
 }
 
 export type Foto = {
+  nome: string
   config: Config
   cor: HTMLImageElement
   /** Luminância média da foto, para retingir sem mudar o brilho geral. */
@@ -71,7 +84,8 @@ function luminanciaMedia(img: HTMLImageElement) {
 
 async function carregar(nome: string) {
   const config = CONFIG[nome]
-  const [cor, normal, aspereza] = await Promise.all(['cor', 'normal', 'aspereza'].map((m) => imagem(`${base}${nome}/${m}.jpg`)))
+  const pasta = config.pasta ?? nome
+  const [cor, normal, aspereza] = await Promise.all(['cor', 'normal', 'aspereza'].map((m) => imagem(`${base}${pasta}/${m}.jpg`)))
   const tex = (img: HTMLImageElement) => {
     const t = new THREE.Texture(img)
     t.wrapS = t.wrapT = THREE.RepeatWrapping
@@ -80,7 +94,7 @@ async function carregar(nome: string) {
     t.needsUpdate = true
     return t
   }
-  return { config, cor, media: luminanciaMedia(cor), normal: tex(normal), aspereza: tex(aspereza) } satisfies Foto
+  return { nome, config, cor, media: luminanciaMedia(cor), normal: tex(normal), aspereza: tex(aspereza) } satisfies Foto
 }
 
 /** A foto do revestimento, se já carregou; na primeira chamada começa a carregar. */
@@ -90,21 +104,33 @@ export function foto(nome: string): Foto | null {
   if (f && typeof f === 'object') return f
   if (!f) {
     fotos.set(nome, 'carregando')
-    carregar(nome)
+    const carga = carregar(nome)
       .then((pronta) => {
         fotos.set(nome, pronta)
         for (const o of ouvintes) o()
       })
       .catch(() => fotos.set(nome, 'erro'))
+      .finally(() => pendentes.delete(carga))
+    pendentes.add(carga)
   }
   return null
+}
+
+const pendentes = new Set<Promise<unknown>>()
+
+/** Há foto sendo baixada agora. */
+export const carregandoFotos = () => pendentes.size > 0
+
+/** Termina quando todas as fotos pedidas até agora (e as pedidas enquanto isso) terminaram de carregar. */
+export async function fotosCarregadas() {
+  while (pendentes.size) await Promise.all([...pendentes])
 }
 
 const tingidas = new Map<string, HTMLCanvasElement>()
 
 /** A foto retingida na cor escolhida: claro e escuro da foto, na cor da pessoa. */
 export function fotoNaCor(f: Foto, cor: string, lado = 1024) {
-  const chave = `${f.cor.src}${cor}${lado}`
+  const chave = `${f.nome}${cor}${lado}`
   const pronta = tingidas.get(chave)
   if (pronta) return pronta
   const c = document.createElement('canvas')
@@ -125,6 +151,29 @@ export function fotoNaCor(f: Foto, cor: string, lado = 1024) {
   g.putImageData(img, 0, 0)
   tingidas.set(chave, c)
   return c
+}
+
+const texturasTingidas = new Map<string, THREE.CanvasTexture>()
+
+/**
+ * Foto retingida pronta para o three.js (repetida a cada `config.metros`, para UV em metros), guardada
+ * e compartilhada entre as peças. Null enquanto a foto não carregou.
+ */
+export function texturaFotoNaCor(nome: string, cor: string, lado = 1024) {
+  const f = foto(nome)
+  if (!f) return null
+  const chave = `${nome}${cor}${lado}`
+  let t = texturasTingidas.get(chave)
+  if (!t) {
+    t = new THREE.CanvasTexture(fotoNaCor(f, cor, lado))
+    t.colorSpace = THREE.SRGBColorSpace
+    t.wrapS = t.wrapT = THREE.RepeatWrapping
+    t.repeat.setScalar(1 / f.config.metros)
+    t.anisotropy = 8
+    texturasTingidas.set(chave, t)
+  }
+  f.normal.anisotropy = f.aspereza.anisotropy = 8
+  return { foto: f, mapa: t }
 }
 
 /** Começa a baixar as fotos já (antes de alguém abrir um ambiente). */

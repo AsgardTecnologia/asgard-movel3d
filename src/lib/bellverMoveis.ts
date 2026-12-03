@@ -15,6 +15,37 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import urlCooktop from '../assets/moveis/cooktop-bellver.glb?url'
 import urlPoltrona from '../assets/moveis/poltrona-couro-bellver.glb?url'
+import urlAbajur from '../assets/moveis/abajur-bellver.glb?url'
+import urlCafeteira from '../assets/moveis/cafeteira-bellver.glb?url'
+import urlCriadoMudo from '../assets/moveis/criado-mudo-bellver.glb?url'
+import urlMaquinaLavar from '../assets/moveis/maquina-lavar-bellver.glb?url'
+import urlSofa from '../assets/moveis/sofa-bellver.glb?url'
+import urlPuff from '../assets/moveis/puff-bellver.glb?url'
+import urlMesaCentro from '../assets/moveis/mesa-centro-bellver.glb?url'
+import urlMesaApoio from '../assets/moveis/mesa-apoio-bellver.glb?url'
+import urlCadeiraJantar from '../assets/moveis/cadeira-jantar-bellver.glb?url'
+import urlMesaJantar from '../assets/moveis/mesa-jantar-bellver.glb?url'
+import urlAparador from '../assets/moveis/aparador-bellver.glb?url'
+import urlCama from '../assets/moveis/cama-bellver.glb?url'
+import urlCentroMesa from '../assets/moveis/centro-mesa-bellver.glb?url'
+import urlArvoreGalhos from '../assets/moveis/arvore-galhos-bellver.glb?url'
+import urlCadeiraEscrivaninha from '../assets/moveis/cadeira-escrivaninha-bellver.glb?url'
+import urlArandelaBraco from '../assets/moveis/arandela-braco-bellver.glb?url'
+import urlPosteLuz from '../assets/moveis/poste-luz-bellver.glb?url'
+import urlVasoPlanta from '../assets/moveis/vaso-planta-bellver.glb?url'
+import urlVasoSanitario from '../assets/moveis/vaso-sanitario-bellver.glb?url'
+import urlCubaApoio from '../assets/moveis/cuba-apoio-bellver.glb?url'
+import urlMisturador from '../assets/moveis/misturador-bellver.glb?url'
+import urlTorneiraCozinha from '../assets/moveis/torneira-cozinha-bellver.glb?url'
+import urlGeladeira from '../assets/moveis/geladeira-bellver.glb?url'
+import urlCestoRoupa from '../assets/moveis/cesto-roupa-bellver.glb?url'
+import urlCestoOrganizador from '../assets/moveis/cesto-organizador-bellver.glb?url'
+import urlPote from '../assets/moveis/pote-bellver.glb?url'
+import urlAspirador from '../assets/moveis/aspirador-bellver.glb?url'
+import urlSofaCurvo from '../assets/moveis/sofa-curvo-bellver.glb?url'
+import urlCondensadora from '../assets/moveis/condensadora-bellver.glb?url'
+import urlCubaRedonda from '../assets/moveis/cuba-redonda-bellver.glb?url'
+import { criarPeca } from './pecas3d'
 import { material, type Revest } from './bellverCena'
 
 type G = THREE.Group
@@ -27,6 +58,69 @@ function malha(g: G, geo: THREE.BufferGeometry, r: Revest, x = 0, y = 0, z = 0) 
   g.add(m)
   return m
 }
+/**
+ * Revestimento projetado pelos três eixos ao mesmo tempo (triplanar), em metros, nas coordenadas do objeto.
+ * Para as formas curvas da Tripo (puff, sofá, cadeiras): a foto não estica nem faz costura onde a superfície
+ * vira de um eixo para outro. É uma subclasse (e não um onBeforeCompile solto) para valer também nas cópias
+ * que a luz assada e a RA fazem com clone().
+ */
+class MaterialTriplanar extends THREE.MeshPhysicalMaterial {
+  triMapa = new THREE.Vector4(1, 1, 0, 0)
+  triAspereza = new THREE.Vector4(1, 1, 0, 0)
+  override onBeforeCompile(s: THREE.WebGLProgramParametersWithUniforms) {
+    s.uniforms.triMapa = { value: this.triMapa }
+    s.uniforms.triAspereza = { value: this.triAspereza }
+    s.vertexShader =
+      'varying vec3 vTriP;\nvarying vec3 vTriN;\n' +
+      s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvTriP = position;\nvTriN = normal;')
+    s.fragmentShader =
+      `varying vec3 vTriP;
+varying vec3 vTriN;
+uniform vec4 triMapa;
+uniform vec4 triAspereza;
+vec4 tri(sampler2D t, vec4 k) {
+  vec3 w = pow(abs(normalize(vTriN)), vec3(4.0));
+  w /= w.x + w.y + w.z;
+  return texture2D(t, vTriP.zy * k.xy + k.zw) * w.x + texture2D(t, vTriP.xz * k.xy + k.zw) * w.y + texture2D(t, vTriP.xy * k.xy + k.zw) * w.z;
+}
+` +
+      s.fragmentShader
+        .replace('#include <map_fragment>', '#ifdef USE_MAP\ndiffuseColor *= tri(map, triMapa);\n#endif')
+        .replace(
+          '#include <roughnessmap_fragment>',
+          'float roughnessFactor = roughness;\n#ifdef USE_ROUGHNESSMAP\nroughnessFactor *= tri(roughnessMap, triAspereza).g;\n#endif',
+        )
+  }
+  override customProgramCacheKey() {
+    return 'triplanar'
+  }
+  override copy(o: MaterialTriplanar) {
+    super.copy(o)
+    if (o.triMapa) this.triMapa.copy(o.triMapa)
+    if (o.triAspereza) this.triAspereza.copy(o.triAspereza)
+    return this
+  }
+}
+const cacheTri = new Map<Revest, THREE.Material>()
+const repeticao = (t: THREE.Texture | null) => new THREE.Vector4(t?.repeat.x ?? 1, t?.repeat.y ?? 1, t?.offset.x ?? 0, t?.offset.y ?? 0)
+function materialTriplanar(r: Revest) {
+  const ja = cacheTri.get(r)
+  if (ja) return ja
+  const base = material(r)
+  let m: THREE.Material = base
+  if (base instanceof THREE.MeshPhysicalMaterial && base.map) {
+    const t = new MaterialTriplanar().copy(base as MaterialTriplanar)
+    t.triMapa = repeticao(base.map)
+    t.triAspereza = repeticao(base.roughnessMap)
+    // O relevo (normal map) depende das UVs: sem ele, para não voltar a costura.
+    t.normalMap = null
+    t.name = `${r}-triplanar`
+    m = t
+  }
+  cacheTri.set(r, m)
+  return m
+}
+
 /** Caixa pelo canto de baixo/centro: (x, z) é o centro, y é a base. */
 const caixa = (g: G, w: number, h: number, d: number, r: Revest, x: number, y: number, z: number) => malha(g, new THREE.BoxGeometry(w, h, d), r, x, y + h / 2, z)
 const arred = (g: G, w: number, h: number, d: number, raio: number, r: Revest, x: number, y: number, z: number) =>
@@ -194,17 +288,31 @@ function uvMetros(g: G) {
     const m = o as THREE.Mesh
     if (!m.isMesh) return
     m.updateMatrixWorld(true)
+    // Modelos da Tripo (curvos): projeção escolhida por triângulo. Por vértice, um triângulo que mistura dois
+    // eixos estica a textura (manchas no tecido, veio da madeira ondulado).
+    const porFace = !!m.userData.tripo
+    if (porFace && m.geometry.index) m.geometry = m.geometry.toNonIndexed()
     const geo = m.geometry
     const p = geo.getAttribute('position')
     const n = geo.getAttribute('normal')
     if (!p || !n) return
     const uv = new Float32Array(p.count * 2)
     const v = new THREE.Vector3()
+    const [a, b, c, f] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld)
-      const ax = Math.abs(n.getX(i))
-      const ay = Math.abs(n.getY(i))
-      const az = Math.abs(n.getZ(i))
+      if (porFace && i % 3 === 0) {
+        a.fromBufferAttribute(p, i)
+        b.fromBufferAttribute(p, i + 1).sub(a)
+        c.fromBufferAttribute(p, i + 2).sub(a)
+        f.crossVectors(b, c).transformDirection(m.matrixWorld)
+      }
+      const nx = porFace ? f.x : n.getX(i)
+      const ny = porFace ? f.y : n.getY(i)
+      const nz = porFace ? f.z : n.getZ(i)
+      const ax = Math.abs(nx)
+      const ay = Math.abs(ny)
+      const az = Math.abs(nz)
       const [u, w] = ay >= ax && ay >= az ? [v.x, v.z] : ax >= az ? [v.z, v.y] : [v.x, v.y]
       uv[i * 2] = u
       uv[i * 2 + 1] = w
@@ -273,12 +381,45 @@ export function estanteNichos(l: number, a = 2.6, p = 0.4, tv = true) {
  * Modelos 3D de peças reais (preparados por scripts/*-glb.mjs): já em metros, base no chão, frente para
  * +z, uma malha por parte. Cada parte ganha um revestimento do decorado (mesma luz e textura do resto).
  */
+// `textura: true`: o modelo traz a própria textura (fotos da Tripo, scripts/tripo-glb.mjs) e fica com ela.
 const MODELOS = {
   poltrona: { url: urlPoltrona, partes: { Madeira: 'freijo', Couro: 'couro' } },
   cooktop: { url: urlCooktop, partes: { Vidro: 'tv', Grelha: 'metal-preto', Queimador: 'aluminio', Botao: 'inox' } },
-} satisfies Record<string, { url: string; partes: Record<string, Revest> }>
+  'vaso-planta': { url: urlVasoPlanta, textura: true },
+  abajur: { url: urlAbajur, partes: { Base: 'louca', Cupula: 'linho' } },
+  cafeteira: { url: urlCafeteira, partes: { Corpo: 'metal-preto' } },
+  'criado-mudo': { url: urlCriadoMudo, partes: { Madeira: 'freijo' } },
+  'maquina-lavar': { url: urlMaquinaLavar, partes: { Corpo: 'grafite', Porta: 'tv' } },
+  // Geradas por texto no estilo do decorado (Tripo), pintadas com os revestimentos do projeto.
+  sofa: { url: urlSofa, partes: { Tecido: 'tecido-terracota', Pes: 'metal-preto' } },
+  puff: { url: urlPuff, partes: { Tecido: 'tecido-terracota' } },
+  'mesa-centro': { url: urlMesaCentro, partes: { Tampo: 'freijo', Base: 'metal-preto' } },
+  'mesa-apoio': { url: urlMesaApoio, partes: { Metal: 'metal-preto' } },
+  'cadeira-jantar': { url: urlCadeiraJantar, partes: { Estofado: 'grafite', Pes: 'metal-preto' } },
+  'mesa-jantar': { url: urlMesaJantar, partes: { Tampo: 'madeira-clara', Base: 'metal-preto' } },
+  aparador: { url: urlAparador, partes: { Madeira: 'freijo' } },
+  cama: { url: urlCama, partes: { Base: 'freijo', Edredom: 'linho', Manta: 'manta-caramelo', Travesseiro: 'linho' } },
+  'centro-mesa': { url: urlCentroMesa, partes: { Bowl: 'louca', Galho: 'tronco' } },
+  'arvore-galhos': { url: urlArvoreGalhos, partes: { Vaso: 'concreto-claro', Galhos: 'tronco' } },
+  'cadeira-escrivaninha': { url: urlCadeiraEscrivaninha, partes: { Couro: 'couro', Pes: 'metal-preto' } },
+  'arandela-braco': { url: urlArandelaBraco, partes: { Metal: 'metal-preto' } },
+  'poste-luz': { url: urlPosteLuz, partes: { Metal: 'metal-preto' } },
+  // Cozinha, lavanderia e banhos.
+  'vaso-sanitario': { url: urlVasoSanitario, partes: { Louca: 'louca' } },
+  'cuba-apoio': { url: urlCubaApoio, partes: { Louca: 'louca' } },
+  misturador: { url: urlMisturador, partes: { Metal: 'metal-preto' } },
+  'torneira-cozinha': { url: urlTorneiraCozinha, partes: { Inox: 'inox' } },
+  geladeira: { url: urlGeladeira, partes: { Inox: 'inox' } },
+  'cesto-roupa': { url: urlCestoRoupa, partes: { Fibra: 'madeira-clara' } },
+  'cesto-organizador': { url: urlCestoOrganizador, partes: { Fibra: 'madeira-clara' } },
+  pote: { url: urlPote, partes: { Corpo: 'louca', Tampa: 'madeira-clara' } },
+  aspirador: { url: urlAspirador, partes: { Corpo: 'grafite' } },
+  'sofa-curvo': { url: urlSofaCurvo, partes: { Tecido: 'tecido-claro' } },
+  condensadora: { url: urlCondensadora, partes: { Corpo: 'louca' } },
+  'cuba-redonda': { url: urlCubaRedonda, partes: { Louca: 'louca' } },
+} satisfies Record<string, { url: string; partes: Record<string, Revest> } | { url: string; textura: true }>
 type Modelo = keyof typeof MODELOS
-const modelos = new Map<Modelo, [THREE.BufferGeometry, Revest][]>()
+const modelos = new Map<Modelo, [THREE.BufferGeometry, Revest | THREE.Material, string?][]>()
 let carregando: Promise<unknown> | null = null
 
 /** Baixa os modelos (uma vez). Chamar antes de montar a planta; o que falhar fica na versão modelada aqui. */
@@ -288,10 +429,22 @@ export function carregarModelos() {
       new GLTFLoader()
         .loadAsync(MODELOS[nome].url)
         .then((gltf) => {
-          const partes = Object.entries(MODELOS[nome].partes).map(([parte, r]) => {
+          const def = MODELOS[nome] as { partes?: Record<string, Revest> }
+          if (!def.partes) {
+            // Com textura própria: cada malha com o material que veio no .glb.
+            const malhas: [THREE.BufferGeometry, THREE.Material][] = []
+            gltf.scene.traverse((o) => {
+              const m = o as THREE.Mesh
+              if (m.isMesh) malhas.push([m.geometry, m.material as THREE.Material])
+            })
+            if (!malhas.length) throw new Error('o .glb não tem malha')
+            modelos.set(nome, malhas)
+            return
+          }
+          const partes = Object.entries(def.partes).map(([parte, r]) => {
             const geo = (gltf.scene.getObjectByName(parte) as THREE.Mesh | undefined)?.geometry
             if (!geo) throw new Error(`parte "${parte}" não está no .glb`)
-            return [geo, r] as [THREE.BufferGeometry, Revest]
+            return [geo, r, parte] as [THREE.BufferGeometry, Revest, string]
           })
           modelos.set(nome, partes)
         })
@@ -302,7 +455,7 @@ export function carregarModelos() {
 }
 
 /** As malhas do modelo, já com os revestimentos, num grupo (sem fundir); null se ele não carregou. */
-function doModelo(nome: Modelo, x = 0, y = 0, z = 0, medidas: { l?: number; a?: number; p?: number } = {}) {
+function doModelo(nome: Modelo, x = 0, y = 0, z = 0, medidas: { l?: number; a?: number; p?: number } = {}, trocar: Record<string, Revest> = {}) {
   const partes = modelos.get(nome)
   if (!partes) return null
   // Medidas pedidas (ex.: o sofá do tamanho do canto): estica cada eixo até ela; o que não foi pedido
@@ -317,7 +470,33 @@ function doModelo(nome: Modelo, x = 0, y = 0, z = 0, medidas: { l?: number; a?: 
   const media = pedidos.length ? pedidos.reduce((s, v) => s + v, 0) / pedidos.length : 1
   const esc = new THREE.Vector3(medidas.l ? medidas.l / tam.x : media, medidas.a ? medidas.a / tam.y : media, medidas.p ? medidas.p / tam.z : media)
   const g = new THREE.Group()
-  for (const [geo, r] of partes) malha(g, geo.clone().scale(esc.x, esc.y, esc.z), r, x, y, z)
+  for (const [geo, r, parte] of partes) {
+    const nova = geo.clone().scale(esc.x, esc.y, esc.z)
+    if (typeof r === 'string') {
+      const mm = malha(g, nova, (parte && trocar[parte]) || r, x, y, z)
+      mm.material = materialTriplanar((parte && trocar[parte]) || r)
+      mm.userData.tripo = true
+    }
+    else {
+      const m = new THREE.Mesh(nova, r)
+      m.position.set(x, y, z)
+      m.castShadow = m.receiveShadow = true
+      g.add(m)
+    }
+  }
+  return g
+}
+
+/**
+ * Peça com textura própria (Tripo), pronta para a planta: sem `pronto()` (ele refaria as UVs e
+ * apagaria a foto). `giro` (rad) varia a pose entre cópias da mesma peça (os vasos não ficam iguais).
+ */
+function comTextura(nome: Modelo, medidas: { l?: number; a?: number; p?: number }, giro = 0) {
+  const m = doModelo(nome, 0, 0, 0, medidas)
+  if (!m) return null
+  m.rotation.y = giro
+  const g = new THREE.Group()
+  g.add(m)
   return g
 }
 
@@ -369,6 +548,8 @@ function poltronaModelada() {
 
 /** Puff redondo estofado (bordas arredondadas, como os terracota do decorado). */
 export function puff(d = 0.55, h = 0.4, r: Revest = 'tecido-terracota') {
+  const real = doModelo('puff', 0, 0, 0, { l: d, a: h, p: d }, { Tecido: r })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const pts: THREE.Vector2[] = []
   const raio = d / 2
@@ -397,6 +578,8 @@ export function puff(d = 0.55, h = 0.4, r: Revest = 'tecido-terracota') {
 
 /** Mesa de centro oval, tampo fino de madeira escura, base preta recuada. */
 export function mesaCentroOval(l = 1.5, p = 0.62, h = 0.33) {
+  const real = doModelo('mesa-centro', 0, 0, 0, { l, a: h, p })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const s = new THREE.Shape()
   s.absellipse(0, 0, l / 2, p / 2, 0, Math.PI * 2, false, 0)
@@ -413,6 +596,8 @@ export function mesaCentroOval(l = 1.5, p = 0.62, h = 0.33) {
 
 /** Mesa de apoio alta: tampo redondo preto, haste fina e base redonda (ao lado das poltronas). */
 export function mesaApoio(d = 0.38, h = 0.6) {
+  const real = doModelo('mesa-apoio', 0, 0, 0, { l: d, a: h, p: d })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   cilindro(g, d / 2, d / 2, 0.02, 'metal-preto', 0, h - 0.02, 0, 40)
   cilindro(g, 0.012, 0.012, h - 0.03, 'metal-preto', 0, 0.01, 0, 12)
@@ -422,6 +607,8 @@ export function mesaApoio(d = 0.38, h = 0.6) {
 
 /** Poste de luz do piso ao teto, preto, com dois spots (os do living). */
 export function posteLuz(h = 2.6) {
+  const real = doModelo('poste-luz', 0, 0, 0, { a: h })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   cilindro(g, 0.012, 0.012, h, 'metal-preto', 0, 0, 0, 10)
   for (const [y, s] of [
@@ -437,6 +624,8 @@ export function posteLuz(h = 2.6) {
 
 /** Sofá orgânico baixo (módulo): assento e encosto baixos com cantos bem arredondados. */
 export function sofaModulo(l: number, p: number, r: Revest = 'tecido-terracota', bracos: ('esq' | 'dir')[] = []) {
+  const real = doModelo('sofa', 0, 0, 0, { l, p, a: 0.78 }, { Tecido: r })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   // Base estofada sobre pezinhos pretos (o sofá "flutua" um pouco, com sombra embaixo).
   fofo(g, l, 0.2, p, 0.08, r, 0, 0.08, 0, 0.006)
@@ -473,6 +662,9 @@ export function sofaModulo(l: number, p: number, r: Revest = 'tecido-terracota',
 
 /** Vaso de cerâmica com planta de folhas largas — altura total `h`. */
 export function vasoPlanta(h = 1.2, vaso: Revest = 'concreto-claro') {
+  // Planta de verdade (Tripo); cada cópia girada de um jeito pela altura.
+  const real = comTextura('vaso-planta', { a: h }, h * 7.3)
+  if (real) return real
   const g = new THREE.Group()
   const hv = Math.min(0.45, h * 0.32)
   const rv = hv * 0.55
@@ -532,6 +724,8 @@ export function livros(n = 3, l = 0.3, p = 0.22) {
 
 /** Bowl de cerâmica com um galho de folhas (centro de mesa). */
 export function centroMesa(d = 0.3) {
+  const real = doModelo('centro-mesa', 0, 0, 0, { l: d })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const pts: THREE.Vector2[] = []
   for (let k = 0; k <= 10; k++) {
@@ -551,6 +745,8 @@ export function centroMesa(d = 0.3) {
 
 /** Criado-mudo de madeira com gaveta e puxador fino. */
 export function criadoMudo(l = 0.5, h = 0.5, p = 0.4) {
+  const real = doModelo('criado-mudo', 0, 0, 0, { l, a: h, p })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   arred(g, l, h - 0.08, p, 0.01, 'freijo', 0, 0.08, 0)
   // Pés palito pretos, gaveta com fresta e puxador fino.
@@ -562,6 +758,8 @@ export function criadoMudo(l = 0.5, h = 0.5, p = 0.4) {
 
 /** Abajur de mesa: base de cerâmica e cúpula de linho acesa por dentro. */
 export function abajur(h = 0.5) {
+  const real = doModelo('abajur', 0, 0, 0, { a: h })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const pts = [new THREE.Vector2(0, 0), new THREE.Vector2(0.08, 0), new THREE.Vector2(0.1, 0.08), new THREE.Vector2(0.07, h * 0.5), new THREE.Vector2(0.02, h * 0.55)]
   malha(g, new THREE.LatheGeometry(pts, 24), 'louca')
@@ -586,10 +784,34 @@ export function trilhoSpots(l: number, n = 4) {
 
 /** Cafeteira de cápsula preta com detalhe inox (bancada da cozinha). */
 export function cafeteira() {
+  const real = doModelo('cafeteira', 0, 0, 0, { a: 0.3 })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   arred(g, 0.16, 0.28, 0.3, 0.02, 'metal-preto', 0, 0, 0)
   caixa(g, 0.1, 0.012, 0.1, 'inox', 0, 0.06, 0.12)
   cilindro(g, 0.035, 0.03, 0.08, 'louca', 0, 0.072, 0.12, 16)
+  return pronto(g)
+}
+
+/** Vaso sanitário de louça com caixa acoplada (Tripo); sem o .glb, o do catálogo. */
+export function vasoSanitario() {
+  const real = doModelo('vaso-sanitario', 0, 0, 0, { l: 0.38, a: 0.78, p: 0.65 })
+  return real ? pronto(real) : criarPeca('vaso-sanitario', { l: 38, p: 65, a: 78 })
+}
+
+/** Sofá curvo inteiriço (Tripo) com l × p de planta, assento para +z; null sem o .glb (fica o de módulos). */
+export function sofaCurvo(l: number, p: number) {
+  const real = doModelo('sofa-curvo', 0, 0, 0, { l, a: 0.78, p })
+  return real ? pronto(real) : null
+}
+
+/** Condensadora do ar-condicionado (laje técnica), frente (a grade do ventilador) para +z. */
+export function condensadora() {
+  const real = doModelo('condensadora', 0, 0, 0, { l: 0.8, a: 0.55, p: 0.3 })
+  if (real) return pronto(real)
+  const g = new THREE.Group()
+  caixa(g, 0.8, 0.55, 0.3, 'louca', 0, 0.03, 0)
+  malha(g, new THREE.CylinderGeometry(0.2, 0.2, 0.01, 32).rotateX(Math.PI / 2), 'metal-preto', -0.12, 0.3, 0.15)
   return pronto(g)
 }
 
@@ -621,6 +843,8 @@ export function cassete() {
 
 /** Cadeira de jantar preta estofada, encosto curvo envolvente e pés finos (as da varanda). */
 export function cadeiraPreta(r: Revest = 'grafite') {
+  const real = doModelo('cadeira-jantar', 0, 0, 0, { a: 0.85 }, { Estofado: r })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   for (const [x, z] of [
     [-0.2, 0.19],
@@ -653,6 +877,8 @@ export function cadeiraPreta(r: Revest = 'grafite') {
 
 /** Mesa de jantar oval (bordas retas nos lados longos), madeira clara, base em dois pés-painel. */
 export function mesaJantarOval(l: number, p: number) {
+  const real = doModelo('mesa-jantar', 0, 0, 0, { l, a: 0.76, p })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const s = new THREE.Shape()
   const r = p / 2
@@ -696,6 +922,8 @@ export function bancadaGourmet(l: number, churrasqueira = 0.8, lado: 1 | -1 = 1)
 
 /** Árvore decorativa de galhos secos num vaso redondo grande (a da varanda). */
 export function arvoreGalhos(h = 2.2) {
+  const real = doModelo('arvore-galhos', 0, 0, 0, { a: h })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   const vaso: THREE.Vector2[] = []
   for (let k = 0; k <= 16; k++) {
@@ -726,6 +954,8 @@ export function arvoreGalhos(h = 2.2) {
 
 /** Aparador baixo de madeira com portas ripadas (varanda). */
 export function aparador(l: number, p = 0.42, h = 0.75) {
+  const real = doModelo('aparador', 0, 0, 0, { l, a: h, p })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   caixa(g, l, h - 0.08, p, 'freijo', 0, 0.08, 0)
   caixa(g, l - 0.1, 0.08, p - 0.1, 'metal-preto', 0, 0, 0)
@@ -739,6 +969,29 @@ export function aparador(l: number, p = 0.42, h = 0.75) {
 
 /** Cama: base, colchão, edredom branco, manta na peseira, travesseiros e almofadas. Cabeceira em -z. */
 export function cama(l: number, p = 2.05, manta: Revest = 'manta-caramelo', almofadas: Revest = 'manta-caramelo') {
+  // A manta pintada na malha da Tripo sai com a borda serrilhada: a malha fica toda de lençol e a manta
+  // (a mesma do modelado, que cai pelos lados) vai por cima, na altura e largura medidas do colchão.
+  const real = doModelo('cama', 0, 0, 0, { l, a: 0.52, p }, { Manta: 'linho' })
+  if (real) {
+    const v = new THREE.Vector3()
+    let topo = 0
+    let meia = 0
+    let borda = 0
+    const ver = (f: (v: THREE.Vector3) => void) =>
+      real.traverse((o) => {
+        const pos = (o as THREE.Mesh).isMesh ? (o as THREE.Mesh).geometry.getAttribute('position') : null
+        if (pos) for (let i = 0; i < pos.count; i++) f(v.fromBufferAttribute(pos, i))
+      })
+    ver((v) => v.z > p / 2 - 0.5 && v.z < p / 2 - 0.15 && Math.abs(v.x) < l * 0.3 && (topo = Math.max(topo, v.y)))
+    ver((v) => {
+      if (v.y < topo - 0.06 || v.z < p / 2 - 0.6) return
+      meia = Math.max(meia, Math.abs(v.x))
+      borda = Math.max(borda, v.z)
+    })
+    const dM = 0.5
+    malha(real, caimentoGeo(2 * meia - 0.1, dM, 0.024, 0.15, 0.16, 0.006, 0.004), manta, 0, topo - 0.004, borda - 0.05 - dM / 2)
+    return pronto(real)
+  }
   const g = new THREE.Group()
   // Base de madeira com rodapé recuado (a cama parece flutuar) e colchão com bordas cheias.
   arred(g, l, 0.28, p, 0.025, 'freijo', 0, 0.04, 0)
@@ -822,6 +1075,8 @@ export function quadro(l: number, h: number, paleta: string[] = ['#b5643e', '#2f
 
 /** Arandela de braço preto articulado (cabeceira da suíte master). */
 export function arandelaBraco() {
+  const real = doModelo('arandela-braco', 0, 0, 0, { p: 0.6 })
+  if (real) return pronto(real)
   const g = new THREE.Group()
   caixa(g, 0.06, 0.1, 0.02, 'metal-preto', 0, 0, 0.01)
   malha(g, new THREE.CylinderGeometry(0.008, 0.008, 0.55, 8).rotateX(Math.PI / 2), 'metal-preto', 0, 0.05, 0.28)
@@ -894,6 +1149,13 @@ export function escrivaninhaCadeira(l = 1.0) {
   malha(g, new THREE.CylinderGeometry(0.05, 0.08, 0.09, 16), 'metal-preto', l / 2 - 0.15, 1.17, -0.12).rotation.x = 0.6
   // Cadeira: assento e encosto redondos em couro, pés finos pretos.
   const z = 0.32
+  const cadeira = doModelo('cadeira-escrivaninha', 0, 0, 0, { a: 0.8 })
+  if (cadeira) {
+    cadeira.rotation.y = Math.PI
+    cadeira.position.z = z
+    g.add(cadeira)
+    return pronto(g)
+  }
   for (const [dx, dz] of [
     [-0.18, -0.15],
     [0.18, -0.15],
@@ -909,7 +1171,7 @@ export function escrivaninhaCadeira(l = 1.0) {
 // --- Banheiros ------------------------------------------------------------------------------------------
 
 /** Gabinete suspenso com tampo de mármore, cuba(s) de apoio, misturador, espelho com LED. */
-export function gabinete(l: number, frente: 'ripado' | 'salvia' | 'grafite', cubas = 1, espelho = true) {
+export function gabinete(l: number, frente: 'ripado' | 'salvia' | 'grafite', cubas = 1, espelho = true, cubaTipo: 'retangular' | 'redonda' = 'retangular') {
   const g = new THREE.Group()
   const p = 0.5
   const corpo: Revest = frente === 'salvia' ? 'salvia' : frente === 'grafite' ? 'grafite' : 'freijo'
@@ -918,9 +1180,19 @@ export function gabinete(l: number, frente: 'ripado' | 'salvia' | 'grafite', cub
   caixa(g, l + 0.02, 0.04, p + 0.02, 'marmore', 0, 0.82, 0)
   for (let k = 0; k < cubas; k++) {
     const x = cubas === 1 ? 0 : (k - (cubas - 1) / 2) * (l / cubas)
-    arred(g, 0.46, 0.14, 0.36, 0.05, 'louca', x, 0.86, 0.03)
-    cilindro(g, 0.015, 0.015, 0.22, 'inox', x, 0.86, -0.17, 12)
-    malha(g, new THREE.CylinderGeometry(0.01, 0.01, 0.14, 8).rotateX(Math.PI / 2), 'inox', x, 1.07, -0.11)
+    // Cuba de louça e misturador preto de bica alta (Tripo); sem o .glb, os modelados.
+    const cuba =
+      cubaTipo === 'redonda'
+        ? doModelo('cuba-redonda', x, 0.86, 0.04, { l: 0.4, a: 0.16, p: 0.4 })
+        : doModelo('cuba-apoio', x, 0.86, 0.03, { l: 0.42, a: 0.13, p: 0.34 })
+    if (cuba) g.add(cuba)
+    else arred(g, 0.46, 0.14, 0.36, 0.05, 'louca', x, 0.86, 0.03)
+    const mist = doModelo('misturador', x, 0.86, -0.19, { a: 0.3 })
+    if (mist) g.add(mist)
+    else {
+      cilindro(g, 0.015, 0.015, 0.22, 'inox', x, 0.86, -0.17, 12)
+      malha(g, new THREE.CylinderGeometry(0.01, 0.01, 0.14, 8).rotateX(Math.PI / 2), 'inox', x, 1.07, -0.11)
+    }
   }
   if (espelho) {
     caixa(g, l, 0.9, 0.03, 'aluminio', 0, 1.05, -p / 2 + 0.015)
@@ -932,17 +1204,62 @@ export function gabinete(l: number, frente: 'ripado' | 'salvia' | 'grafite', cub
 
 // --- Cozinha e serviço ----------------------------------------------------------------------------------
 
+/** Móvel de base oco em cima (de `corte` até `topo`): só o contorno, para caber a cuba embutida. */
+function baseOca(g: G, w: number, base: number, topo: number, d: number, r: Revest, x: number, z: number, corte: number) {
+  caixa(g, w, corte - base, d, r, x, base, z)
+  const e = 0.02
+  const h = topo - corte
+  caixa(g, w, h, e, r, x, corte, z + d / 2 - e / 2)
+  caixa(g, w, h, e, r, x, corte, z - d / 2 + e / 2)
+  for (const s of [-1, 1]) caixa(g, e, h, d, r, x + s * (w / 2 - e / 2), corte, z)
+}
+
+/** Tampo de pedra com o recorte da cuba (cw × cd, centro em cx, cz), em quatro pedaços. */
+function tampoRecortado(g: G, l: number, p: number, esp: number, r: Revest, y: number, cx: number, cz: number, cw: number, cd: number, z = 0) {
+  const x0 = -l / 2
+  const x1 = l / 2
+  const a = cx - cw / 2
+  const b = cx + cw / 2
+  if (a > x0) caixa(g, a - x0, esp, p, r, (x0 + a) / 2, y, z)
+  if (b < x1) caixa(g, x1 - b, esp, p, r, (b + x1) / 2, y, z)
+  const fz = z + p / 2
+  const tz = z - p / 2
+  caixa(g, cw, esp, fz - (cz + cd / 2), r, cx, y, (fz + cz + cd / 2) / 2)
+  caixa(g, cw, esp, cz - cd / 2 - tz, r, cx, y, (tz + cz - cd / 2) / 2)
+}
+
+/** Cuba de inox embutida (de baixo do tampo): fundo, quatro paredes, cantos e o ralo. `topo` = face de cima do tampo. */
+function cubaEmbutida(g: G, w: number, d: number, fundo: number, x: number, z: number, topo: number) {
+  const e = 0.008
+  const yb = topo - fundo
+  caixa(g, w, e, d, 'inox', x, yb, z)
+  for (const s of [-1, 1]) {
+    caixa(g, w, fundo, e, 'inox', x, yb, z + s * (d / 2 - e / 2))
+    caixa(g, e, fundo, d, 'inox', x + s * (w / 2 - e / 2), yb, z)
+  }
+  cilindro(g, 0.045, 0.045, 0.004, 'metal-preto', x, yb + e, z + d * 0.15, 24)
+}
+
 /** Bancada de cozinha: armários de madeira, tampo de pedra clara, cuba inox e/ou cooktop, aéreos brancos. */
 export function bancadaCozinha(l: number, opcoes: { cuba?: number; cooktop?: number; aereos?: boolean } = {}) {
   const g = new THREE.Group()
   const p = 0.6
-  caixa(g, l, 0.8, p - 0.04, 'freijo', 0, 0.1, -0.02)
+  // Oco em cima onde a cuba entra (o bloco maciço aparecia dentro dela).
+  if (opcoes.cuba != null) baseOca(g, l, 0.1, 0.9, p - 0.04, 'freijo', 0, -0.02, 0.66)
+  else caixa(g, l, 0.8, p - 0.04, 'freijo', 0, 0.1, -0.02)
   caixa(g, l, 0.1, p - 0.1, 'metal-preto', 0, 0, -0.05)
   const n = Math.max(1, Math.round(l / 0.6))
   for (let i = 1; i < n; i++) caixa(g, 0.004, 0.76, 0.005, 'metal-preto', -l / 2 + (i * l) / n, 0.12, p / 2 - 0.02)
-  caixa(g, l, 0.03, p, 'marmore', 0, 0.9, 0)
-  if (opcoes.cuba != null) caixa(g, 0.55, 0.012, 0.4, 'inox', opcoes.cuba, 0.925, 0)
-  if (opcoes.cuba != null) cilindro(g, 0.015, 0.015, 0.35, 'inox', opcoes.cuba, 0.93, -0.22, 12)
+  // Tampo com o recorte e a cuba de inox embutida de verdade (antes era uma chapa sobre a pedra).
+  if (opcoes.cuba != null) {
+    tampoRecortado(g, l, p, 0.03, 'marmore', 0.9, opcoes.cuba, 0, 0.54, 0.4)
+    cubaEmbutida(g, 0.54, 0.4, 0.2, opcoes.cuba, 0, 0.93)
+  } else caixa(g, l, 0.03, p, 'marmore', 0, 0.9, 0)
+  if (opcoes.cuba != null) {
+    const torneira = doModelo('torneira-cozinha', opcoes.cuba, 0.93, -0.23, { a: 0.42 })
+    if (torneira) g.add(torneira)
+    else cilindro(g, 0.015, 0.015, 0.35, 'inox', opcoes.cuba, 0.93, -0.22, 12)
+  }
   // Cooktop a gás de 5 bocas (modelo do aparelho real), com o vidro apoiado no tampo de pedra.
   const cooktop = opcoes.cooktop != null ? doModelo('cooktop') : null
   if (cooktop) {
@@ -978,9 +1295,14 @@ export function torreCozinha(l: number, geladeira: number, h = 2.4, lado: 1 | -1
   caixa(g, Math.min(lt - 0.06, 0.6), 0.38, 0.02, 'tv', xt, 1.42, p / 2)
   caixa(g, Math.min(lt - 0.06, 0.56), 0.02, 0.03, 'inox', xt, 1.3, p / 2 + 0.01)
   const xg = lado * (l / 2 - geladeira / 2)
-  caixa(g, geladeira, 1.85, p - 0.02, 'inox', xg, 0, -0.01)
-  caixa(g, 0.006, 1.8, 0.02, 'metal-preto', xg, 0.03, p / 2)
-  for (const s of [-1, 1]) caixa(g, 0.02, 0.9, 0.03, 'inox', xg + s * 0.05, 0.6, p / 2 + 0.02)
+  // Geladeira inox de duas portas (Tripo); sem o .glb, a caixa com os puxadores.
+  const gel = doModelo('geladeira', xg, 0, -0.01, { l: geladeira - 0.02, a: 1.85, p: p - 0.04 })
+  if (gel) g.add(gel)
+  else {
+    caixa(g, geladeira, 1.85, p - 0.02, 'inox', xg, 0, -0.01)
+    caixa(g, 0.006, 1.8, 0.02, 'metal-preto', xg, 0.03, p / 2)
+    for (const s of [-1, 1]) caixa(g, 0.02, 0.9, 0.03, 'inox', xg + s * 0.05, 0.6, p / 2 + 0.02)
+  }
   caixa(g, geladeira, h - 1.87, p - 0.02, 'freijo', xg, 1.87, -0.01)
   return pronto(g)
 }
@@ -989,14 +1311,79 @@ export function torreCozinha(l: number, geladeira: number, h = 2.4, lado: 1 | -1
 export function lavanderia(l: number) {
   const g = new THREE.Group()
   const p = 0.6
-  caixa(g, l, 0.86, p - 0.02, 'rodape', 0, 0.04, -0.01)
-  caixa(g, l, 0.04, p, 'pedra-preta', 0, 0.9, 0)
-  caixa(g, 0.4, 0.01, 0.34, 'inox', -l / 2 + 0.3, 0.935, 0)
+  // Gabinete até o nicho da máquina (como no decorado: lava e seca embaixo do tampo, à vista).
+  const nicho = 0.66
+  const temMaquina = !!modelos.get('maquina-lavar')
+  // Ao lado da máquina, o cesto de roupa de fibra (Tripo) num vão de 45 cm.
+  const cesto = temMaquina ? doModelo('cesto-roupa', 0, 0, 0, { a: 0.55 }) : null
+  const lg = l - (temMaquina ? nicho : 0) - (cesto ? 0.45 : 0)
+  baseOca(g, lg, 0.04, 0.9, p - 0.02, 'rodape', -l / 2 + lg / 2, -0.01, 0.6)
+  if (cesto) {
+    cesto.position.set(l / 2 - nicho - 0.225, 0, 0.05)
+    g.add(cesto)
+  }
+  // Tanque de inox embutido e fundo (de lavar roupa), no recorte do tampo de pedra.
+  tampoRecortado(g, l, p, 0.04, 'pedra-preta', 0.9, -l / 2 + 0.3, 0, 0.4, 0.34)
+  cubaEmbutida(g, 0.4, 0.34, 0.26, -l / 2 + 0.3, 0, 0.94)
+  const torneira = doModelo('torneira-cozinha', -l / 2 + 0.3, 0.94, -0.21, { a: 0.36 })
+  if (torneira) g.add(torneira)
   const xm = l / 2 - 0.35
-  caixa(g, 0.6, 0.86, 0.6, 'grafite', xm, 0, 0.02)
-  malha(g, new THREE.CylinderGeometry(0.2, 0.2, 0.03, 32).rotateX(Math.PI / 2), 'tv', xm, 0.45, 0.33)
-  malha(g, new THREE.TorusGeometry(0.2, 0.025, 10, 32), 'inox', xm, 0.45, 0.335)
+  // Lava e seca de verdade (Tripo) embaixo do tampo; sem o .glb, a caixa com a porta redonda.
+  const maquina = doModelo('maquina-lavar', 0, 0, 0, { l: 0.6, a: 0.85, p: 0.6 })
+  if (maquina) {
+    maquina.position.set(xm, 0, 0.02)
+    g.add(maquina)
+  } else {
+    caixa(g, 0.6, 0.86, 0.6, 'grafite', xm, 0, 0.02)
+    malha(g, new THREE.CylinderGeometry(0.2, 0.2, 0.03, 32).rotateX(Math.PI / 2), 'tv', xm, 0.45, 0.33)
+    malha(g, new THREE.TorusGeometry(0.2, 0.025, 10, 32), 'inox', xm, 0.45, 0.335)
+  }
   caixa(g, l, 0.7, 0.35, 'rodape', 0, 1.6, -p / 2 + 0.175)
+  return pronto(g)
+}
+
+/**
+ * Despensa (depósito ao lado da lavanderia): estante branca de prateleiras com cestos de fibra e potes
+ * (Tripo) e o aspirador vertical encostado ao lado. `l` = largura total (estante + vão do aspirador).
+ */
+export function despensa(l: number, h = 2.3, p = 0.4) {
+  const g = new THREE.Group()
+  const vao = 0.26
+  const le = l - vao
+  const xe = -l / 2 + le / 2
+  const e = 0.018
+  for (const s of [-1, 1]) caixa(g, e, h, p, 'rodape', xe + s * (le / 2 - e / 2), 0, 0)
+  caixa(g, le, h, 0.01, 'rodape', xe, 0, -p / 2 + 0.005)
+  const niveis = [0.08, 0.5, 0.92, 1.34, 1.76, h - e]
+  for (const y of niveis) caixa(g, le - 2 * e, e, p - 0.01, 'rodape', xe, y, 0.005)
+  const li = le - 2 * e
+  // Prateleiras: cestos em baixo e em cima, potes no meio (alternando).
+  niveis.slice(0, -1).forEach((y, k) => {
+    const base = y + e
+    if (k % 2 === 0) {
+      const n = Math.max(1, Math.floor(li / 0.38))
+      for (let i = 0; i < n; i++) {
+        const x = xe - li / 2 + (li / n) * (i + 0.5)
+        const c = doModelo('cesto-organizador', x, base, 0.01, { l: Math.min(0.36, li / n - 0.02), a: 0.24, p: 0.3 })
+        if (c) g.add(c)
+        else caixa(g, Math.min(0.36, li / n - 0.02), 0.24, 0.3, 'madeira-clara', x, base, 0.01)
+      }
+    } else {
+      const n = Math.max(1, Math.floor(li / 0.14))
+      for (let i = 0; i < n; i++) {
+        const x = xe - li / 2 + (li / n) * (i + 0.5)
+        const alto = i % 3 === 1 ? 0.28 : 0.22
+        const pt = doModelo('pote', x, base, 0.02 + (i % 2) * 0.03, { a: alto })
+        if (pt) g.add(pt)
+        else cilindro(g, 0.05, 0.05, alto, 'louca', x, base, 0.02, 16)
+      }
+    }
+  })
+  const asp = doModelo('aspirador', 0, 0, 0, { a: 1.15 })
+  if (asp) {
+    asp.position.set(l / 2 - vao / 2, 0, 0)
+    g.add(asp)
+  }
   return pronto(g)
 }
 

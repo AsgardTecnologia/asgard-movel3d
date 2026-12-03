@@ -148,7 +148,8 @@ const vaosA: Vao[] = [
   // Esquadria de vidro living / varanda (o painel do meio fica aberto)
   { r: [1480, 900, 1500, 1495], tipo: 'vidro' },
   // Divisória de vidro da serviço e o vidro do box do banho master
-  { r: [145, 975, 385, 1000], tipo: 'divisoria' },
+  // Esquadria entre a serviço e a laje técnica (porta de correr com moldura, como na planta).
+  { r: [145, 975, 385, 1000], tipo: 'vidro' },
   { r: [1470, 75, 1485, 320], tipo: 'divisoria' },
   { r: [527, 28, 537, 212], tipo: 'divisoria' },
   // Guarda-corpo de vidro da varanda
@@ -187,14 +188,7 @@ const dentroDe = (rs: Rect[], x: number, z: number) => rs.some(([a, b, c, d]) =>
 // --- Móveis (px da planta; giro em graus, 0 = frente para baixo na planta) -------------------------
 
 const pecasA: Movel[] = [
-  { slug: 'armario-aereo', x: 200, z: 845, l: 300, p: 32, elev: 1.55, cores: { corpo: '#f1efea' } },
-  { slug: 'vaso-sanitario', x: 567, z: 1388, giro: 180 },
-  { slug: 'gabinete', x: 665, z: 1440, giro: 180, l: 70, p: 40, cores: { corpo: '#b5895c', tampo: '#ece9e4' } },
   { slug: 'espelho-redondo', x: 665, z: 1466, giro: 180, elev: 1.1, l: 55 },
-  { slug: 'estante', x: 390, z: 1445, giro: 180, l: 120, p: 40, a: 230, cores: { corpo: '#f1efea' } },
-  { slug: 'vaso-sanitario', x: 603, z: 120, giro: 180 },
-  { slug: 'vaso-sanitario', x: 603, z: 290 },
-  { slug: 'vaso-sanitario', x: 1326, z: 70 },
   { slug: 'planta', x: 1385, z: 1600, a: 80 },
   { slug: 'pendente', x: 1697, z: 1150, elev: 1.7, cores: { metal: '#2a2a2c' } },
   { slug: 'pendente', x: 1697, z: 1290, elev: 1.7, cores: { metal: '#2a2a2c' } },
@@ -258,6 +252,17 @@ const itensA: Item[] = [
   { f: () => mv.cafeteira(), x: 845, z: 895, elev: 0.92 },
   { f: () => mv.armario(m(885 - 745), 2.4, 0.65, 'madeira'), x: 815, z: 1213, giro: 180 },
   { f: () => mv.lavanderia(m(385 - 50)), x: 218, z: 1050 },
+  // Laje técnica: as duas condensadoras do ar-condicionado (como na planta).
+  { f: () => mv.condensadora(), x: 140, z: 856 },
+  { f: () => mv.condensadora(), x: 280, z: 856 },
+  // Lavabo: gabinete ripado com cuba redonda de apoio e misturador preto.
+  { f: () => mv.gabinete(0.7, 'ripado', 1, false, 'redonda'), x: 665, z: 1433, giro: 180 },
+  // Banhos e despensa: vasos sanitários e a estante da despensa (modelos da Tripo)
+  { f: () => mv.vasoSanitario(), x: 567, z: 1388, giro: 180 },
+  { f: () => mv.vasoSanitario(), x: 603, z: 120, giro: 180 },
+  { f: () => mv.vasoSanitario(), x: 603, z: 290 },
+  { f: () => mv.vasoSanitario(), x: 1326, z: 70 },
+  { f: () => mv.despensa(1.2), x: 390, z: 1445, giro: 180 },
   // Suíte 1 (fotos: ripado grafite, manta caramelo, escrivaninha com cadeira de couro, armário fumê)
   { f: () => mv.cabeceiraRipada(m(655 - 410), 1.1, 'grafite'), x: 532, z: 450 },
   { f: () => mv.cama(m(565 - 415), 2.0), x: 490, z: 605 },
@@ -301,6 +306,16 @@ const itensA: Item[] = [
 function sofaCurvo(g: THREE.Group, linha: [number, number][]) {
   const tecido = material('tecido-claro')
   const pts = linha.map(([x, z]) => new THREE.Vector2(X(x), Z(z)))
+  // Inteiriço (Tripo), na caixa da linha do encosto; sem o .glb, os módulos retos.
+  const caixa = new THREE.Box2().setFromPoints(pts)
+  const tam = caixa.getSize(new THREE.Vector2())
+  const real = mv.sofaCurvo(tam.x, tam.y)
+  if (real) {
+    const c = caixa.getCenter(new THREE.Vector2())
+    real.position.set(c.x, 0, c.y)
+    g.add(real)
+    return
+  }
   const prof = 0.85
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i]
@@ -378,6 +393,8 @@ type DefApto = {
   quartos: Rect[]
   /** Piso da varanda gourmet (px). */
   varanda: Rect[]
+  /** Laje técnica (área externa das condensadoras): piso externo. */
+  tecnica?: Rect[]
   /** Tapetes desenhados na planta (px): retângulo ou oval (centro e raios). */
   tapetes: ({ r: Rect } | { cx: number; cz: number; rx: number; rz: number })[]
   pecas: Movel[]
@@ -407,6 +424,7 @@ const plantaA: DefApto = {
     [1500, 335, 1915, 850],
   ],
   varanda: [[1500, 880, 1915, 1600]],
+  tecnica: [[50, 830, 365, 975]],
   tapetes: [
     { cx: 1172, cz: 1190, rx: 242, rz: 335 },
     { cx: 1000, cz: 215, rx: 95, rz: 140 },
@@ -542,7 +560,7 @@ const plantaB: DefApto = {
     { r: [1358, 820, 1388, 1370], tipo: 'vidro' },
     { r: [1356, 70, 1363, 285], tipo: 'divisoria' },
     { r: [488, 22, 497, 190], tipo: 'divisoria' },
-    { r: [130, 895, 355, 915], tipo: 'divisoria' },
+    { r: [130, 895, 355, 915], tipo: 'vidro' },
     // Guarda-corpo da varanda (lado direito e canto de baixo)
     { r: [1853, 815, 1883, 1385], tipo: 'guarda' },
     { r: [1773, 1375, 1883, 1395], tipo: 'guarda' },
@@ -566,6 +584,7 @@ const plantaB: DefApto = {
     [1380, 820, 1890, 1450],
     [1760, 390, 1890, 820],
   ],
+  tecnica: [[45, 784, 355, 895]],
   tapetes: [
     { r: [920, 60, 1090, 330] },
     { cx: 530, cz: 550, rx: 110, rz: 110 },
@@ -573,15 +592,8 @@ const plantaB: DefApto = {
     { r: [875, 1090, 1325, 1450] },
   ],
   pecas: [
-    { slug: 'armario-aereo', x: 200, z: 800, l: 190, p: 32, elev: 1.5, cores: { corpo: '#f1efea' } },
     { slug: 'bancada', x: 72, z: 1060, giro: -90, l: 200, p: 42, cores: { corpo: '#f1efea', tampo: '#eceae5' } },
-    { slug: 'vaso-sanitario', x: 515, z: 1255 },
-    { slug: 'gabinete', x: 610, z: 1330, giro: 180, l: 70, p: 40, cores: { corpo: '#b5895c', tampo: '#ece9e4' } },
     { slug: 'espelho-redondo', x: 610, z: 1353, giro: 180, elev: 1.1, l: 55 },
-    { slug: 'estante', x: 355, z: 1330, giro: 180, l: 110, p: 40, a: 230, cores: { corpo: '#f1efea' } },
-    { slug: 'vaso-sanitario', x: 550, z: 152, giro: 180 },
-    { slug: 'vaso-sanitario', x: 550, z: 262 },
-    { slug: 'vaso-sanitario', x: 1208, z: 72 },
     { slug: 'planta', x: 1330, z: 1470, a: 90 },
     { slug: 'pendente', x: 1610, z: 1000, elev: 1.7, cores: { metal: '#2a2a2c' } },
     { slug: 'pendente', x: 1610, z: 1190, elev: 1.7, cores: { metal: '#2a2a2c' } },
@@ -631,6 +643,15 @@ const plantaB: DefApto = {
     { f: () => mv.torreCozinha(m(700 - 480), 0.76, 2.4, -1), x: 590, z: 1137, giro: 180 },
     { f: () => mv.armario(m(825 - 700), 2.4, 0.6, 'madeira'), x: 762, z: 1137, giro: 180 },
     { f: () => mv.lavanderia(m(355 - 130)), x: 242, z: 965 },
+    { f: () => mv.condensadora(), x: 140, z: 806 },
+    { f: () => mv.condensadora(), x: 270, z: 806 },
+    { f: () => mv.gabinete(0.7, 'ripado', 1, false, 'redonda'), x: 610, z: 1323, giro: 180 },
+    // Banhos e despensa: vasos sanitários e a estante da despensa (modelos da Tripo)
+    { f: () => mv.vasoSanitario(), x: 515, z: 1255 },
+    { f: () => mv.vasoSanitario(), x: 550, z: 152, giro: 180 },
+    { f: () => mv.vasoSanitario(), x: 550, z: 262 },
+    { f: () => mv.vasoSanitario(), x: 1208, z: 72 },
+    { f: () => mv.despensa(1.1), x: 355, z: 1330, giro: 180 },
     // Suíte 1
     { f: () => mv.cabeceiraRipada(m(805 - 375), 1.1, 'grafite'), x: 590, z: 788, giro: 180 },
     { f: () => mv.cama(m(520 - 380), 2.05), x: 450, z: 640, giro: 180 },
@@ -729,7 +750,9 @@ export async function montarApartamento(qual: 'a' | 'b' = 'a'): Promise<Cena3D> 
           ? 'piso-quarto'
           : dentroDe(def.varanda, xp, zp)
             ? 'piso-varanda'
-            : 'piso-social'
+            : def.tecnica && dentroDe(def.tecnica, xp, zp)
+              ? 'piso-externo'
+              : 'piso-social'
   const ni = Math.ceil(1997 / PASSO_PISO)
   const nj = Math.ceil((1997 * PROF) / LARG / PASSO_PISO)
   const tipoCel: (Revest | null)[] = []

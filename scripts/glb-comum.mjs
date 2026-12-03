@@ -1,6 +1,8 @@
 // Ler e escrever .glb simples (malha crua de IA: índices uint32 + POSITION), para os scripts que preparam
 // modelos (scripts/*-glb.mjs). Sem dependências.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 /** Lê a 1ª malha: { pos: Float32Array (xyz), idx: Uint32Array }. */
 export function lerGlb(arquivo) {
@@ -148,4 +150,67 @@ export function escreverGlb(arquivo, pos, idx, parteDe, partes, gerador) {
   }
   writeFileSync(arquivo, Buffer.concat([cab, pedaco(json.length, 'JSON'), json, pedaco(binario.length, 'BIN\0'), binario]))
   console.log('ok', arquivo)
+}
+
+/** Confere se o .glb é só um modelo 3D (sem nada que execute ou busque coisas fora). */
+export function verificarGlb(arquivo) {
+  const b = readFileSync(arquivo)
+  const notas = []
+  const falha = (motivo) => ({ ok: false, motivo, notas })
+  if (b.toString('utf8', 0, 4) !== 'glTF') {
+    // A página às vezes devolve .obj/.ply: não é .glb, não seguimos.
+    return falha(`não é .glb (começa com ${JSON.stringify(b.toString('latin1', 0, 8))})`)
+  }
+  if (b.readUInt32LE(4) !== 2) return falha('versão de glTF desconhecida')
+  if (b.readUInt32LE(8) !== b.length) return falha(`tamanho declarado (${b.readUInt32LE(8)}) diferente do arquivo (${b.length}): há dados sobrando`)
+  let off = 12
+  let json = null
+  let bin = null
+  while (off + 8 <= b.length) {
+    const len = b.readUInt32LE(off)
+    const tipo = b.toString('latin1', off + 4, off + 8)
+    if (tipo === 'JSON') json = JSON.parse(b.toString('utf8', off + 8, off + 8 + len).trim())
+    else if (tipo === 'BIN\0') bin = off + 8
+    else return falha(`bloco desconhecido no arquivo: ${JSON.stringify(tipo)}`)
+    off += 8 + len
+  }
+  if (off !== b.length) return falha('bytes sobrando no fim do arquivo')
+  if (!json) return falha('sem descrição JSON')
+  // Nada de links: tudo tem de estar dentro do arquivo.
+  const links = []
+  const andar = (o) => {
+    if (Array.isArray(o)) o.forEach(andar)
+    else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) k === 'uri' ? links.push(String(v).slice(0, 80)) : andar(v)
+  }
+  andar(json)
+  if (links.length) return falha(`referências externas: ${links.join(', ')}`)
+  // Imagens embutidas: só PNG/JPEG/WebP de verdade.
+  for (const [i, img] of (json.images ?? []).entries()) {
+    const bv = json.bufferViews[img.bufferView]
+    const ini = bin + (bv.byteOffset ?? 0)
+    const h = b.subarray(ini, ini + 12)
+    const png = h[0] === 0x89 && h.toString('latin1', 1, 4) === 'PNG'
+    const jpg = h[0] === 0xff && h[1] === 0xd8
+    const webp = h.toString('latin1', 0, 4) === 'RIFF' && h.toString('latin1', 8, 12) === 'WEBP'
+    if (!png && !jpg && !webp) return falha(`imagem ${i} não é PNG/JPEG/WebP`)
+  }
+  // Assinaturas de executável / script / compactado escondidas no binário.
+  const suspeitos = [/MZ\x90\x00/, /This program cannot be run/, /<script/i, /powershell/i, /cmd\.exe/i, /PK\x03\x04/, /%PDF-/, /\x7fELF/]
+  const bruto = b.toString('latin1')
+  for (const s of suspeitos) if (s.test(bruto)) return falha(`assinatura suspeita: ${s}`)
+  const malhas = json.meshes?.length ?? 0
+  const tris = (json.meshes ?? []).flatMap((m) => m.primitives).reduce((n, p) => n + (json.accessors[p.indices]?.count ?? 0) / 3, 0)
+  notas.push(`estrutura ok: ${malhas} malha(s), ${Math.round(tris)} triângulos, ${json.images?.length ?? 0} textura(s), ${json.materials?.length ?? 0} material(is), sem links externos`)
+  // Windows Defender, se houver.
+  const defender = `${process.env.ProgramFiles ?? 'C:\\Program Files'}\\Windows Defender\\MpCmdRun.exe`
+  if (existsSync(defender)) {
+    try {
+      const out = execFileSync(defender, ['-Scan', '-ScanType', '3', '-File', resolve(arquivo), '-DisableRemediation'], { encoding: 'utf8' })
+      if (!/found no threats/i.test(out)) return falha('o Windows Defender acusou ameaça')
+      notas.push('Windows Defender: nenhuma ameaça')
+    } catch {
+      return falha('o Windows Defender acusou ameaça (ou não conseguiu analisar)')
+    }
+  } else notas.push('Windows Defender não encontrado (só a checagem de estrutura foi feita)')
+  return { ok: true, notas }
 }

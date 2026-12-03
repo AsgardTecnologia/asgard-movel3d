@@ -1,3 +1,4 @@
+import { NO_OCULOS_VR } from '../lib/vrComum'
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import * as THREE from 'three'
 import { DISTANCIA_REAL } from '../lib/raPredio'
@@ -724,6 +725,13 @@ function ExpPasseio({ tipo: base, item, aoItem, aoFotos }: PropsExp & { tipo: 'a
             </BotaoSecundario>
             <BotaoRA
               onClick={() => {
+                // iPhone: a RA do próprio iPhone (Quick Look) em tamanho real, que acompanha os passos de
+                // verdade (o Safari não dá a posição do celular ao site).
+                if (iPhone()) {
+                  setEscala('real')
+                  setRa(true)
+                  return
+                }
                 // Direto do toque: o navegador só libera câmera e sensores assim.
                 setModo('andar')
                 entrarRa.current?.()
@@ -731,7 +739,7 @@ function ExpPasseio({ tipo: base, item, aoItem, aoFotos }: PropsExp & { tipo: 'a
               carregando={abrindoRa}
               desativado={pontos.length === 0}
             >
-              {apto ? 'Andar no apê em RA' : 'Andar aqui em RA'}
+              {NO_OCULOS_VR ? 'Entrar em VR' : apto ? 'Andar no apê em RA' : 'Andar aqui em RA'}
             </BotaoRA>
           </div>
         }

@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import basicSsl from '@vitejs/plugin-basic-ssl'
 import react from '@vitejs/plugin-react'
-import { cpSync, renameSync } from 'node:fs'
+import { cpSync, existsSync, renameSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
@@ -36,8 +36,10 @@ export default defineConfig(({ mode }) => {
             const saida = resolve('dist-bellver')
             renameSync(resolve(saida, 'bellver.html'), resolve(saida, 'index.html'))
             // Das pastas públicas, só o que a página usa: fotos do Bellver, revestimentos e luz/paisagem do 3D.
+            // Sem a pasta aqui (as fotos ficam fora do git): o deploy mantém a que já está na VPS.
             for (const pasta of ['ayoshii', 'texturas', 'ambiente'])
-              cpSync(resolve('public', pasta), resolve(saida, pasta), { recursive: true })
+              if (existsSync(resolve('public', pasta))) cpSync(resolve('public', pasta), resolve(saida, pasta), { recursive: true })
+              else console.warn(`public/${pasta} não existe aqui: fica fora do dist-bellver (use a da VPS)`)
           },
         },
       ],

@@ -717,6 +717,8 @@ export function colocarMoveis(grupo: THREE.Group, moveis: Movel[], dx = 0, dz = 
     const obj = criarPeca(m.slug, med, m.cores)
     obj.position.set(m.x + dx, m.elev ?? 0, m.z + dz)
     obj.rotation.y = (-(m.giro ?? 0) * Math.PI) / 180
+    // Para trocar as cores na VR (a peça é remontada com as partes escolhidas).
+    obj.userData.movel = { slug: m.slug, med, cores: { ...(m.cores ?? {}) } }
     obj.updateMatrixWorld(true)
     obj.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {

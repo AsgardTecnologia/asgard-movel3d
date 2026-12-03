@@ -9,9 +9,11 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js'
 import { montarApartamento } from '../../lib/bellverApto'
 import { esconderPisados, pisaveis, type Cena3D, type Pisavel, type Ponto } from '../../lib/bellverCena'
-import { ambienteLazer, montarLazer } from '../../lib/bellverLazer'
+import { ambienteLazer, ambientesLazer, montarLazer } from '../../lib/bellverLazer'
 import { anguloDaTela, ligarGiroscopio, quaternionDoCelular, rumoDe, yawDe, type Orientacao } from '../../lib/giroscopio'
 import { RaPropria, suportaRaPropria, type EstadoRa, type PosicaoRa } from '../../lib/raPropria'
+import { PasseioVR, suportaVR, type CenaVR } from '../../lib/passeioVR'
+import { NO_OCULOS_VR } from '../../lib/vrComum'
 import { DicaMao, jaViu } from './DicaMao'
 import { criarMarcadorChao, emPe, entrarTelaCheia, Fixar, Mira, sairTelaCheia } from '../../lib/oculos'
 import { abrirCameraAngular, campoVertical, ouvirPassos, pedirSensores, type CameraAberta } from '../../lib/raCameraAngular'
@@ -64,6 +66,18 @@ export const carregarCena = (tipo: TipoCena, ambiente?: string) => {
   return (cenas[chave] ??= tipo === 'lazer' ? montarLazer(amb) : montarApartamento(tipo === 'apartamento-b' ? 'b' : 'a'))
 }
 
+/**
+ * Ambientes em sequência para a VR (A / X depois do último cômodo leva ao próximo): as duas plantas do
+ * apartamento, ou os espaços da área de lazer, um depois do outro.
+ */
+const sequenciaVR = (tipo: TipoCena): { tipo: TipoCena; ambiente?: string; nome: string }[] =>
+  tipo === 'lazer'
+    ? ambientesLazer.map((a) => ({ tipo, ambiente: a.id, nome: `Lazer · ${a.nome}` }))
+    : [
+        { tipo: 'apartamento', nome: 'Apartamento · Planta A' },
+        { tipo: 'apartamento-b', nome: 'Apartamento · Planta B' },
+      ]
+
 let paisagem: Promise<THREE.Texture> | null = null
 const carregarPaisagem = () =>
   (paisagem ??= new THREE.TextureLoader().loadAsync(`${BASE}ambiente/paisagem.jpg`).then((t) => {
@@ -103,6 +117,10 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
   const [xrOk, setXrOk] = useState(false)
   const [xr, setXr] = useState<EstadoRa | null>(null)
   const [real, setReal] = useState(false)
+  /** Óculos de realidade virtual de verdade (Meta Quest e afins, WebXR "immersive-vr"). */
+  const vrRef = useRef<PasseioVR | null>(null)
+  const [vrOk, setVrOk] = useState(false)
+  const [emVr, setEmVr] = useState(false)
   /** Passos contados na RA (para a pessoa ver que o celular está percebendo a caminhada). */
   const [contados, setContados] = useState(0)
   const [posMapa, setPosMapa] = useState<PosicaoRa | null>(null)
@@ -153,8 +171,12 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
 
   useEffect(() => {
     suportaRaPropria().then(setXrOk)
-    // Saiu da tela no meio da RA: encerra a sessão (câmera e sensores).
-    return () => xrRef.current?.sair()
+    suportaVR().then(setVrOk)
+    // Saiu da tela no meio da RA ou da VR: encerra a sessão (câmera e sensores).
+    return () => {
+      xrRef.current?.sair()
+      vrRef.current?.sair()
+    }
   }, [])
   const aoCarregarRef = useRef(aoCarregar)
   aoCarregarRef.current = aoCarregar
@@ -275,12 +297,50 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
     })
   }
 
+  /** Entra na realidade virtual (Meta Quest). Chamada direto do clique: o navegador exige o gesto. */
+  function entrarVr() {
+    const m = motor.current
+    const dados = m?.cenaAtual
+    if (!m || !dados || vrRef.current) return
+    setErroRa('')
+    const lista = sequenciaVR(tipo)
+    const aqui = Math.max(0, lista.findIndex((c) => c.tipo === tipo && (tipo !== 'lazer' || c.ambiente === ambiente)))
+    const sessao = new PasseioVR(
+      (e) => {
+        if (e.fase === 'dentro' && e.ponto && e.cena === lista[aqui].nome) aoComodoRef.current?.(e.ponto)
+        if (e.fase === 'fim') {
+          vrRef.current = null
+          m.pausado = false
+          setEmVr(false)
+        }
+      },
+      (atual: CenaVR) => {
+        const i = lista.findIndex((c) => c.nome === atual.nome)
+        const prox = lista[(i + 1) % lista.length]
+        if (lista.length < 2) return null
+        return carregarCena(prox.tipo, prox.ambiente).then((d) => ({ dados: d, nome: prox.nome }))
+      },
+    )
+    vrRef.current = sessao
+    m.pausado = true
+    setEmVr(true)
+    const inicio = m.pontoAtual ?? dados.pontos.find((q) => q.id === 'entrada') ?? dados.pontos[0]
+    sessao.iniciar({ dados, nome: lista[aqui].nome }, inicio, m.fundoAtual).catch((e) => {
+      console.error(e)
+      m.pausado = false
+      vrRef.current = null
+      setEmVr(false)
+      setErroRa('Não foi possível abrir a realidade virtual. Abra este link no navegador do Meta Quest.')
+    })
+  }
+
   useEffect(() => {
     if (pronto && ponto) motor.current?.irPara(ponto)
   }, [ponto, pronto])
 
   // O botão de RA mora na barra de baixo (um só para a pessoa achar). Chamado direto do toque.
-  if (entrarRaRef) entrarRaRef.current = pronto ? (xrOk ? entrarRaPropria : entrarRa) : null
+  // No navegador do Quest, o botão principal entra na VR (a RA de lá não tem os controles).
+  if (entrarRaRef) entrarRaRef.current = pronto ? (NO_OCULOS_VR && vrOk ? entrarVr : xrOk ? entrarRaPropria : entrarRa) : null
   const aoAbrindoRef = useRef(aoAbrindoRa)
   aoAbrindoRef.current = aoAbrindoRa
   useEffect(() => {
@@ -506,6 +566,16 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
       )}
       {livre && (
         <div className="absolute top-28 right-3 z-10 flex flex-col items-end gap-2">
+          {vrOk && (
+            <button
+              type="button"
+              onClick={entrarVr}
+              className="flex cursor-pointer items-center gap-2 rounded-full bg-[#c49a6c] px-5 py-3 text-sm font-bold text-[#151816] shadow-lg"
+            >
+              <IconeOculos className="size-5" />
+              Entrar em VR
+            </button>
+          )}
         <button
           type="button"
           onClick={alternarGiro}
@@ -531,6 +601,21 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
         </div>
       )}
       {oculos && <CamadaOculos deitado={deitado} aoSair={sairOculos} />}
+      {emVr && (
+        <div className="absolute inset-0 z-30 grid place-items-center bg-[#0d0f0e]/90 px-8 text-center text-white">
+          <div>
+            <IconeOculos className="mx-auto size-12" />
+            <p className="mt-3 text-lg font-bold">Você está no apartamento em realidade virtual</p>
+            <button
+              type="button"
+              onClick={() => vrRef.current?.sair()}
+              className="mt-5 cursor-pointer rounded-full bg-white/15 px-5 py-2.5 text-xs font-bold"
+            >
+              Sair da realidade virtual
+            </button>
+          </div>
+        </div>
+      )}
       {erroOculos && (
         <button
           type="button"

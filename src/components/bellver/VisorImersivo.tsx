@@ -7,6 +7,8 @@ import { CamadaOculos, IconeOculos } from './Passeio3D'
 import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js'
 import { criarPlaca, descartarPlaca, emPe, entrarTelaCheia, Fixar, Mira, sairTelaCheia } from '../../lib/oculos'
 import { alturaTela, criarCubo360, criarTelaCurva, OLHO, RAIO_TELA } from '../../lib/bellver3d'
+import { Tour360VR } from '../../lib/tour360VR'
+import { suportaVR } from '../../lib/vrComum'
 
 /*
  * Vista imersiva no navegador: a pessoa fica DENTRO do lugar e olha em volta arrastando o dedo ou,
@@ -39,6 +41,14 @@ export function VisorImersivo({ fonte, aoNavegar }: Props) {
   const [oculos, setOculos] = useState(false)
   const [deitado, setDeitado] = useState(true)
   const giroAntes = useRef(false)
+  /** Óculos de realidade virtual de verdade (Meta Quest e afins). */
+  const [vrOk, setVrOk] = useState(false)
+  const [emVr, setEmVr] = useState(false)
+  const vrRef = useRef<Tour360VR | null>(null)
+  useEffect(() => {
+    suportaVR().then(setVrOk)
+    return () => vrRef.current?.sair()
+  }, [])
   const aoNavegarRef = useRef(aoNavegar)
   aoNavegarRef.current = aoNavegar
   /** O motor (three.js), criado uma vez; as fontes trocam dentro dele. */
@@ -160,6 +170,25 @@ export function VisorImersivo({ fonte, aoNavegar }: Props) {
     }
   }
 
+  /** Entra no 360 em realidade virtual. Chamada direto do clique: o navegador exige o gesto. */
+  function entrarVr() {
+    if (fonte.tipo !== '360' || vrRef.current) return
+    const sessao = new Tour360VR(
+      (slug) => aoNavegarRef.current?.(slug),
+      () => {
+        vrRef.current = null
+        setEmVr(false)
+      },
+    )
+    vrRef.current = sessao
+    setEmVr(true)
+    sessao.iniciar(fonte.slug).catch((e) => {
+      console.error(e)
+      vrRef.current = null
+      setEmVr(false)
+    })
+  }
+
   const celular = typeof window !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
   return (
@@ -195,6 +224,17 @@ export function VisorImersivo({ fonte, aoNavegar }: Props) {
         </div>
       )}
 
+      {emVr && (
+        <div className="absolute inset-0 z-30 grid place-items-center bg-[#0d0f0e]/90 px-8 text-center text-white">
+          <div>
+            <IconeOculos className="mx-auto size-12" />
+            <p className="mt-3 text-lg font-bold">Você está no decorado em realidade virtual</p>
+            <button type="button" onClick={() => vrRef.current?.sair()} className="mt-5 cursor-pointer rounded-full bg-white/15 px-5 py-2.5 text-xs font-bold">
+              Sair da realidade virtual
+            </button>
+          </div>
+        </div>
+      )}
       {oculos && (
         <CamadaOculos
           deitado={deitado}
@@ -212,6 +252,16 @@ export function VisorImersivo({ fonte, aoNavegar }: Props) {
 
       {!oculos && (
         <div className="absolute top-3 right-3 flex flex-col items-end gap-2">
+          {vrOk && tipo === '360' && (
+            <button
+              type="button"
+              onClick={entrarVr}
+              className="flex cursor-pointer items-center gap-2 rounded-full bg-[#c49a6c] px-5 py-3 text-sm font-bold text-[#151816] shadow-lg"
+            >
+              <IconeOculos className="size-5" />
+              Entrar em VR
+            </button>
+          )}
       <button
         type="button"
         onClick={alternarGiroscopio}

@@ -105,16 +105,13 @@ const paredesA: Rect[] = [
   [0, 1268, 120, 1290],
   [235, 1268, 300, 1290],
   [390, 1268, 895, 1290],
-  // Despensa, lavabo e entrada
-  [275, 1270, 300, 1845],
+  // Despensa, lavabo e entrada (o poço do elevador, área comum e vazio, fica de fora)
+  [275, 1270, 300, 1495],
   [480, 1290, 500, 1470],
   [720, 1290, 740, 1300],
   [720, 1390, 740, 1470],
   [275, 1470, 740, 1495],
   [850, 1470, 895, 1495],
-  // Poço do elevador (área comum)
-  [635, 1495, 660, 1845],
-  [275, 1820, 660, 1845],
   // Living: fundo (fachada) e o pilar ao lado do vidro da varanda
   [880, 1470, 898, 1670],
   [880, 1645, 1990, 1672],
@@ -133,7 +130,7 @@ const vaosA: Vao[] = [
   { r: [905, 425, 1000, 447], tipo: 'porta', folha: -1 },
   { r: [1345, 425, 1470, 447], tipo: 'porta', folha: -1 },
   { r: [880, 470, 905, 560], tipo: 'porta', folha: -1 },
-  { r: [1040, 470, 1058, 575], tipo: 'porta', folha: -1 },
+  { r: [1040, 470, 1058, 575], tipo: 'porta', folha: 1 }, // abre para dentro do closet (para fora, a folha fechava o corredor)
   { r: [300, 1268, 390, 1290], tipo: 'porta', folha: 1 },
   { r: [720, 1300, 740, 1390], tipo: 'porta', folha: -1 },
   { r: [740, 1470, 850, 1495], tipo: 'porta', folha: 1, topo: 2.2 },
@@ -222,14 +219,20 @@ const itensA: Item[] = [
   { f: () => mv.posteLuz(), x: 1462, z: 1570, livre: true },
   { f: () => mv.sofaModulo(m(1348 - 1048), m(845 - 715), 'tecido-terracota', ['esq']), x: 1198, z: 780 },
   { f: () => mv.sofaModulo(m(1140 - 845), m(1478 - 1338), 'tecido-terracota', ['dir']), x: 1408, z: 992, giro: 90 },
-  { f: () => mv.mesaApoio(0.5, 0.5), x: 1403, z: 778 },
+  // Canto dos sofás: mesa lateral Cone (do .skp) no lugar da mesinha preta e da planta.
+  { f: () => mv.mesaCone(), x: 1413, z: 773 },
+  // Almofadas (do .skp) encostadas no sofá, e o quadro Vík na parede de placas acima dele.
+  // No assento (0,40 m), na frente do encosto (que ocupa os 0,34 m de trás do sofá), com o topo apoiado nele.
+  { f: () => mv.almofada('almofada-botteh', 0.18), x: 1150, z: 792, elev: 0.38, giro: 6 },
+  { f: () => mv.almofada('almofada-turim', 0.18), x: 1275, z: 794, elev: 0.38, giro: -6 },
+  { f: () => mv.almofada('almofada-botteh', 0.18), x: 1397, z: 1068, elev: 0.38, giro: 84 },
+  { f: () => mv.quadroReal('quadro-vik', 1.25, 0.85), x: 1198, z: 705, elev: 1.25, livre: true },
   { f: () => mv.mesaCentroOval(1.5, 0.62), x: 1150, z: 1100, giro: 75 },
   { f: () => mv.puff(0.55, 0.4), x: 1065, z: 1268 },
   { f: () => mv.puff(0.45, 0.34), x: 1170, z: 1290 },
   // Mesa de centro com bowl, galho e livros; plantas grandes nos cantos; trilho de spots na parede de placas.
   { f: () => mv.centroMesa(0.32), x: 1130, z: 1080, elev: 0.36 },
   { f: () => mv.livros(3, 0.32, 0.24), x: 1185, z: 1140, elev: 0.36, giro: 20 },
-  { f: () => mv.vasoPlanta(1.5), x: 1440, z: 760 },
   { f: () => mv.vasoPlanta(1.1, 'louca'), x: 925, z: 735 },
   { f: () => mv.trilhoSpots(2.6, 5), x: 1268, z: 760, elev: H, livre: true },
   { f: () => mv.quadro(0.55, 0.7, ['#b5643e', '#e7d8c2', '#2f4b57', '#c9a043']), x: 893, z: 1560, giro: 90, elev: 1.25, livre: true },
@@ -248,7 +251,9 @@ const itensA: Item[] = [
   { f: () => mv.bancadaCozinha(m(875 - 405), { cuba: m(495 - 640), cooktop: m(690 - 640), aereos: true }), x: 640, z: 928 },
   { f: () => mv.torreCozinha(m(745 - 520), 0.82, 2.4, -1), x: 632, z: 1213, giro: 180 },
   { f: () => mv.centroMesa(0.28), x: 560, z: 905, elev: 0.92 },
-  { f: () => mv.livros(1, 0.42, 0.28), x: 760, z: 900, elev: 0.92, giro: 8 },
+  // Eletros Electrolux (do .skp): chaleira no lugar do livro e torradeira entre a cuba e o cooktop.
+  { f: () => mv.chaleira(), x: 780, z: 902, elev: 0.92 },
+  { f: () => mv.torradeira(), x: 610, z: 900, elev: 0.92 },
   { f: () => mv.cafeteira(), x: 845, z: 895, elev: 0.92 },
   { f: () => mv.armario(m(885 - 745), 2.4, 0.65, 'madeira'), x: 815, z: 1213, giro: 180 },
   { f: () => mv.lavanderia(m(385 - 50)), x: 218, z: 1050 },
@@ -268,20 +273,29 @@ const itensA: Item[] = [
   { f: () => mv.cama(m(565 - 415), 2.0), x: 490, z: 605 },
   { f: () => mv.escrivaninhaCadeira(1.0), x: 650, z: 820, giro: 180 },
   { f: () => mv.livros(2, 0.26, 0.2), x: 610, z: 835, elev: 0.76 },
-  { f: () => mv.criadoMudo(0.42, 0.48, 0.38), x: 600, z: 485 },
-  { f: () => mv.abajur(0.45), x: 600, z: 485, elev: 0.48 },
+  // Mesa de cabeceira Arco (do .skp) no lugar do criado-mudo; o abajur fica em cima dela.
+  { f: () => mv.mesaCabeceiraArco(), x: 600, z: 490 },
+  { f: () => mv.abajur(0.45), x: 600, z: 490, elev: 0.591 },
   { f: () => mv.armario(m(860 - 590), 2.45, 0.58, 'fume'), x: 812, z: 722, giro: 90 },
-  { f: () => mv.quadro(0.9, 0.3, ['#3d4045', '#6e6e70', '#9a968f']), x: 532, z: 452, elev: 1.5, livre: true },
+  // Quadro Braies 2 (do .skp) acima da cabeceira, no lugar do quadro abstrato.
+  { f: () => mv.quadroReal('quadro-braies', 1.25, 0.85), x: 532, z: 451, elev: 1.3, livre: true },
   // Suíte 2 (marcenaria verde-sálvia, manta verde, arandelas redondas)
   { f: () => mv.cama(m(1255 - 1095), m(420 - 140), 'manta-verde', 'manta-verde'), x: 1175, z: 280 },
   { f: () => mv.armario(m(420 - 150), 2.45, 0.56, 'salvia'), x: 848, z: 285, giro: -90 },
+  // Papel de parede Eucalipto (do .skp) na parede ao lado da cama, da janela até depois das arandelas.
+  { f: () => mv.papelParede(2, H), x: 1269, z: 28 + 1 / K, giro: 90, livre: true },
   { f: () => mv.arandelasRedondas(), x: 1266, z: 200, giro: 90, elev: 1.2, livre: true },
   { f: () => mv.vasoPlanta(1.0), x: 860, z: 395 },
   { f: () => mv.quadro(0.9, 0.6, ['#9aa58a', '#e7d8c2', '#6e7b63', '#c9a57c']), x: 1266, z: 330, giro: 90, elev: 1.25, livre: true },
   // Suíte master (cabeceira ripada com criados suspensos, quadro, arandelas de braço, cortina)
   { f: () => mv.cabeceiraRipada(m(1905 - 1500), 1.15, 'freijo', 1.85), x: 1702, z: 340 },
   { f: () => mv.cama(1.85, 2.05), x: 1710, z: 490 },
-  { f: () => mv.quadro(1.0, 0.72), x: 1710, z: 342, elev: 1.45, livre: true },
+  // Quadro Crimson Intersection e almofadas (do .skp) na cama, no lugar do quadro abstrato.
+  { f: () => mv.quadroReal('quadro-crimson', 1.25, 0.95), x: 1710, z: 341, elev: 1.3, livre: true },
+  // No colchão (0,40 m), logo na frente dos travesseiros (que vão até 0,68 m da cabeceira), deitadas sobre eles.
+  { f: () => mv.almofada('almofada-botteh', 0.5), x: 1645, z: 458, elev: 0.39, giro: 6 },
+  { f: () => mv.almofada('almofada-botteh', 0.5), x: 1775, z: 458, elev: 0.39, giro: -6 },
+  { f: () => mv.almofada('almofada-turim', 0.4), x: 1710, z: 470, elev: 0.39 },
   { f: () => mv.abajur(0.42), x: 1545, z: 375, elev: 0.54 },
   { f: () => mv.livros(2, 0.24, 0.18), x: 1870, z: 375, elev: 0.54 },
   { f: () => mv.vasoPlanta(1.2), x: 1875, z: 815 },
@@ -520,15 +534,13 @@ const plantaB: DefApto = {
     [0, 1178, 105, 1198],
     [240, 1178, 255, 1198],
     [345, 1178, 820, 1198],
-    // Despensa, lavabo, entrada e elevador
-    [255, 1198, 275, 1700],
+    // Despensa, lavabo e entrada (o poço do elevador, área comum e vazio, fica de fora)
+    [255, 1198, 275, 1380],
     [445, 1198, 460, 1360],
     [655, 1198, 675, 1225],
     [655, 1300, 675, 1360],
     [255, 1355, 680, 1380],
     [800, 1355, 825, 1380],
-    [580, 1380, 605, 1700],
-    [255, 1690, 605, 1710],
     // Living: fundo e pilar do vidro
     [805, 1355, 825, 1530],
     [805, 1500, 1388, 1530],
@@ -544,7 +556,7 @@ const plantaB: DefApto = {
     { r: [840, 390, 930, 410], tipo: 'porta', folha: -1 },
     { r: [1245, 390, 1355, 410], tipo: 'porta', folha: -1 },
     { r: [805, 425, 822, 515], tipo: 'porta', folha: -1 },
-    { r: [955, 440, 975, 525], tipo: 'porta', folha: -1 },
+    { r: [955, 440, 975, 525], tipo: 'porta', folha: 1 }, // abre para dentro do closet (para fora, a folha fechava o corredor)
     { r: [255, 1178, 345, 1198], tipo: 'porta', folha: 1 },
     { r: [655, 1225, 675, 1300], tipo: 'porta', folha: -1 },
     { r: [680, 1355, 800, 1380], tipo: 'porta', folha: 1, topo: 2.2 },
@@ -938,5 +950,6 @@ export async function montarApartamento(qual: 'a' | 'b' = 'a'): Promise<Cena3D> 
     raio: 9.5,
     sol: new THREE.Vector3(0.75, 0.55, 0.6).normalize(),
     externo: false,
+    secao: obra.secao,
   }
 }

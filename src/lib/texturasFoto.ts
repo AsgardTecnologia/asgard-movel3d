@@ -16,6 +16,11 @@ type Config = {
   aspereza: number
   /** Pasta da foto em `public/texturas`, quando é a mesma de outro revestimento (padrão: o próprio nome). */
   pasta?: string
+  /**
+   * Mantém as cores da foto (fios de grama verdes, amarelados e secos) e só leva a média até a cor escolhida,
+   * em vez de pintar tudo num tom só.
+   */
+  natural?: boolean
 }
 
 const CONFIG: Record<string, Config> = {
@@ -31,7 +36,11 @@ const CONFIG: Record<string, Config> = {
   'parede-lisa': { metros: 1, contraste: 0.18, relevo: 0.35, aspereza: 1 },
   // Teto: o mesmo reboco pintado, mais apagado.
   teto: { metros: 1.2, contraste: 0.1, relevo: 0.25, aspereza: 1, pasta: 'parede-lisa' },
-  grama: { metros: 2.5, contraste: 1.45, relevo: 1.2, aspereza: 1 },
+  grama: { metros: 1.6, contraste: 1, relevo: 1.1, aspereza: 1, natural: true },
+  // Laje da fachada: seixo rolado claro sobre a impermeabilização (ambientCG Gravel023).
+  // Casca de árvore (ambientCG Bark012, sem o musgo verde).
+  casca: { metros: 0.8, contraste: 1, relevo: 1.6, aspereza: 1, natural: true },
+  'laje-seixo': { metros: 1.5, contraste: 1, relevo: 1.3, aspereza: 1, natural: true },
   // Acabamentos das peças de ambientação (marcenaria, estofados, alvenaria).
   'movel-madeira': { metros: 1.83, contraste: 0.9, relevo: 0.5, aspereza: 0.75 },
   'movel-tecido': { metros: 0.27, contraste: 0.55, relevo: 0.9, aspereza: 1 },
@@ -47,6 +56,8 @@ export type Foto = {
   cor: HTMLImageElement
   /** Luminância média da foto, para retingir sem mudar o brilho geral. */
   media: number
+  /** Média de cada canal (r, g, b), para as fotos de cor natural. */
+  mediaRgb: [number, number, number]
   normal: THREE.Texture
   aspereza: THREE.Texture
 }
@@ -71,15 +82,17 @@ const imagem = (url: string) =>
     img.src = url
   })
 
-function luminanciaMedia(img: HTMLImageElement) {
+function medias(img: HTMLImageElement) {
   const c = document.createElement('canvas')
   c.width = c.height = 64
   const g = c.getContext('2d', { willReadFrequently: true })!
   g.drawImage(img, 0, 0, 64, 64)
   const d = g.getImageData(0, 0, 64, 64).data
-  let s = 0
-  for (let i = 0; i < d.length; i += 4) s += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114
-  return s / (d.length / 4)
+  const rgb: [number, number, number] = [0, 0, 0]
+  for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) rgb[k] += d[i + k]
+  const n = d.length / 4
+  const mediaRgb = rgb.map((v) => v / n) as [number, number, number]
+  return { media: mediaRgb[0] * 0.299 + mediaRgb[1] * 0.587 + mediaRgb[2] * 0.114, mediaRgb }
 }
 
 async function carregar(nome: string) {
@@ -94,7 +107,7 @@ async function carregar(nome: string) {
     t.needsUpdate = true
     return t
   }
-  return { nome, config, cor, media: luminanciaMedia(cor), normal: tex(normal), aspereza: tex(aspereza) } satisfies Foto
+  return { nome, config, cor, ...medias(cor), normal: tex(normal), aspereza: tex(aspereza) } satisfies Foto
 }
 
 /** A foto do revestimento, se já carregou; na primeira chamada começa a carregar. */
@@ -141,6 +154,18 @@ export function fotoNaCor(f: Foto, cor: string, lado = 1024) {
   const d = img.data
   const [r0, g0, b0] = [1, 3, 5].map((i) => parseInt(cor.slice(i, i + 2), 16))
   const k = f.config.contraste
+  if (f.config.natural) {
+    // Cada canal escalado para a média cair na cor escolhida: a variação de tom da foto continua.
+    const [fr, fg, fb] = [r0, g0, b0].map((c, j) => c / Math.max(1, f.mediaRgb[j]))
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.min(255, d[i] * fr)
+      d[i + 1] = Math.min(255, d[i + 1] * fg)
+      d[i + 2] = Math.min(255, d[i + 2] * fb)
+    }
+    g.putImageData(img, 0, 0)
+    tingidas.set(chave, c)
+    return c
+  }
   for (let i = 0; i < d.length; i += 4) {
     const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114
     const fator = Math.max(0.15, 1 + (lum / f.media - 1) * k)
@@ -174,6 +199,33 @@ export function texturaFotoNaCor(nome: string, cor: string, lado = 1024) {
   }
   f.normal.anisotropy = f.aspereza.anisotropy = 8
   return { foto: f, mapa: t }
+}
+
+const recortes = new Map<string, THREE.Texture | 'carregando' | 'erro'>()
+
+/**
+ * Ramo de folhas fotografadas, recortado (PNG com transparência, em tons de cinza: a cor vem do material).
+ * Null enquanto carrega; quando chega, avisa como as outras fotos.
+ */
+export function texturaFolhagem(nome: 'ramo' | 'ramo-miudo') {
+  const r = recortes.get(nome)
+  if (r && typeof r === 'object') return r
+  if (!r) {
+    recortes.set(nome, 'carregando')
+    const carga = imagem(`${base}folhagem/${nome}.png`)
+      .then((img) => {
+        const t = new THREE.Texture(img)
+        t.colorSpace = THREE.SRGBColorSpace
+        t.anisotropy = 4
+        t.needsUpdate = true
+        recortes.set(nome, t)
+        for (const o of ouvintes) o()
+      })
+      .catch(() => recortes.set(nome, 'erro'))
+      .finally(() => pendentes.delete(carga))
+    pendentes.add(carga)
+  }
+  return null
 }
 
 /** Começa a baixar as fotos já (antes de alguém abrir um ambiente). */

@@ -1,6 +1,7 @@
 /* Fitness: esteiras para o vidro, bicicletas, estação, halteres, espelho. */
 import * as THREE from 'three'
 import { todas, Obra } from '../bellverCena'
+import { legPress } from '../bellverMoveis'
 import { doPav, type Detalhe } from './comum'
 
 function esteira(obra: Obra, cx: number, cz: number) {
@@ -36,7 +37,8 @@ function halteres(obra: Obra, cx: number, cz: number) {
 }
 
 const detalhe: Detalhe = {
-  montar: ({ obra, moveis, em }) => {
+  modelos: ['leg-press'],
+  montar: ({ grupo, obra, moveis, em }) => {
     moveis.push(
       ...doPav([
         { slug: 'espelho', x: 25.5, z: 0.15, elev: 0.25, l: 500, a: 210 },
@@ -48,6 +50,13 @@ const detalhe: Detalhe = {
     for (let k = 0; k < 2; k++) bicicleta(obra, ...em(27.6 + k * 0.7, 7.2))
     estacao(obra, ...em(23.5, 2.2))
     halteres(obra, ...em(26.5, 0.6))
+    // Leg press linear (do .skp) no meio do salão, entre a estação e as bicicletas.
+    const leg = legPress()
+    if (leg) {
+      const [x, z] = em(26.9, 3.4)
+      leg.position.set(x, 0, z)
+      grupo.add(leg)
+    }
   },
 }
 

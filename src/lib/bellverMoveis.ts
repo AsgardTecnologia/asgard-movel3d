@@ -13,6 +13,9 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
+import urlDracoWrapper from 'three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js?url'
+import urlDracoWasm from 'three/examples/jsm/libs/draco/gltf/draco_decoder.wasm?url'
 import urlCooktop from '../assets/moveis/cooktop-bellver.glb?url'
 import urlPoltrona from '../assets/moveis/poltrona-couro-bellver.glb?url'
 import urlAbajur from '../assets/moveis/abajur-bellver.glb?url'
@@ -45,6 +48,19 @@ import urlAspirador from '../assets/moveis/aspirador-bellver.glb?url'
 import urlSofaCurvo from '../assets/moveis/sofa-curvo-bellver.glb?url'
 import urlCondensadora from '../assets/moveis/condensadora-bellver.glb?url'
 import urlCubaRedonda from '../assets/moveis/cuba-redonda-bellver.glb?url'
+// Peças reais baixadas em SketchUp (.skp), convertidas no Blender (já em metros, com os materiais do fabricante).
+import urlMesaCone from '../assets/moveis/mesa-cone-bellver.glb?url'
+import urlMesaCabeceiraArco from '../assets/moveis/mesa-cabeceira-arco-bellver.glb?url'
+import urlChaleira from '../assets/moveis/chaleira-bellver.glb?url'
+import urlTorradeira from '../assets/moveis/torradeira-bellver.glb?url'
+import urlMicroOndas from '../assets/moveis/micro-ondas-bellver.glb?url'
+import urlQuadroCrimson from '../assets/moveis/quadro-crimson-bellver.glb?url'
+import urlQuadroVik from '../assets/moveis/quadro-vik-bellver.glb?url'
+import urlQuadroBraies from '../assets/moveis/quadro-braies-bellver.glb?url'
+import urlAlmofadaBotteh from '../assets/moveis/almofada-botteh-bellver.glb?url'
+import urlAlmofadaTurim from '../assets/moveis/almofada-turim-bellver.glb?url'
+import urlLegPress from '../assets/moveis/leg-press-bellver.glb?url'
+import urlPapelEucalipto from '../assets/moveis/papel-eucalipto.jpg?url'
 import { criarPeca } from './pecas3d'
 import { material, type Revest } from './bellverCena'
 
@@ -417,41 +433,81 @@ const MODELOS = {
   'sofa-curvo': { url: urlSofaCurvo, partes: { Tecido: 'tecido-claro' } },
   condensadora: { url: urlCondensadora, partes: { Corpo: 'louca' } },
   'cuba-redonda': { url: urlCubaRedonda, partes: { Louca: 'louca' } },
+  // Do SketchUp: a mesa Cone pintada de freijó; as outras com os materiais do próprio arquivo.
+  'mesa-cone': { url: urlMesaCone, partes: { Madeira: 'freijo' } },
+  'mesa-cabeceira-arco': { url: urlMesaCabeceiraArco, textura: true },
+  chaleira: { url: urlChaleira, textura: true },
+  torradeira: { url: urlTorradeira, textura: true },
+  'micro-ondas': { url: urlMicroOndas, textura: true },
+  'leg-press': { url: urlLegPress, textura: true },
+  'quadro-crimson': { url: urlQuadroCrimson, textura: true },
+  'quadro-vik': { url: urlQuadroVik, textura: true },
+  'quadro-braies': { url: urlQuadroBraies, textura: true },
+  'almofada-botteh': { url: urlAlmofadaBotteh, textura: true },
+  'almofada-turim': { url: urlAlmofadaTurim, textura: true },
 } satisfies Record<string, { url: string; partes: Record<string, Revest> } | { url: string; textura: true }>
 type Modelo = keyof typeof MODELOS
 const modelos = new Map<Modelo, [THREE.BufferGeometry, Revest | THREE.Material, string?][]>()
 let carregando: Promise<unknown> | null = null
 
 /** Baixa os modelos (uma vez). Chamar antes de montar a planta; o que falhar fica na versão modelada aqui. */
-export function carregarModelos() {
-  carregando ??= Promise.all(
-    (Object.keys(MODELOS) as Modelo[]).map((nome) =>
-      new GLTFLoader()
-        .loadAsync(MODELOS[nome].url)
-        .then((gltf) => {
-          const def = MODELOS[nome] as { partes?: Record<string, Revest> }
-          if (!def.partes) {
-            // Com textura própria: cada malha com o material que veio no .glb.
-            const malhas: [THREE.BufferGeometry, THREE.Material][] = []
-            gltf.scene.traverse((o) => {
-              const m = o as THREE.Mesh
-              if (m.isMesh) malhas.push([m.geometry, m.material as THREE.Material])
-            })
-            if (!malhas.length) throw new Error('o .glb não tem malha')
-            modelos.set(nome, malhas)
-            return
-          }
-          const partes = Object.entries(def.partes).map(([parte, r]) => {
-            const geo = (gltf.scene.getObjectByName(parte) as THREE.Mesh | undefined)?.geometry
-            if (!geo) throw new Error(`parte "${parte}" não está no .glb`)
-            return [geo, r, parte] as [THREE.BufferGeometry, Revest, string]
+/**
+ * Os .glb do Bellver vêm comprimidos com Draco (scripts/skp-draco.py: ~7× menores). O decodificador vai
+ * junto com o site (os dois arquivos do three), sem depender de CDN.
+ */
+let draco: DRACOLoader | null = null
+function carregadorGltf() {
+  if (!draco) {
+    draco = new DRACOLoader().setDecoderConfig({ type: 'wasm' })
+    const d = draco as unknown as { manager: THREE.LoadingManager; _loadLibrary: (nome: string, tipo: string) => Promise<unknown> }
+    d._loadLibrary = (nome, tipo) =>
+      new THREE.FileLoader(d.manager)
+        .setResponseType(tipo as 'text' | 'arraybuffer')
+        .loadAsync(nome.endsWith('.wasm') ? urlDracoWasm : urlDracoWrapper)
+  }
+  return new GLTFLoader().setDRACOLoader(draco)
+}
+
+/** Usados só no lazer: o apartamento não baixa. */
+const SO_LAZER = new Set<string>(['leg-press'])
+const carregandoUm = new Map<Modelo, Promise<unknown>>()
+function carregarUm(nome: Modelo) {
+  let p = carregandoUm.get(nome)
+  if (!p) {
+    p = carregadorGltf()
+      .loadAsync(MODELOS[nome].url)
+      .then((gltf) => {
+        const def = MODELOS[nome] as { partes?: Record<string, Revest> }
+        if (!def.partes) {
+          // Com textura própria: cada malha com o material que veio no .glb.
+          const malhas: [THREE.BufferGeometry, THREE.Material][] = []
+          gltf.scene.traverse((o) => {
+            const m = o as THREE.Mesh
+            if (m.isMesh) malhas.push([m.geometry, m.material as THREE.Material])
           })
-          modelos.set(nome, partes)
+          if (!malhas.length) throw new Error('o .glb não tem malha')
+          modelos.set(nome, malhas)
+          return
+        }
+        const partes = Object.entries(def.partes).map(([parte, r]) => {
+          const geo = (gltf.scene.getObjectByName(parte) as THREE.Mesh | undefined)?.geometry
+          if (!geo) throw new Error(`parte "${parte}" não está no .glb`)
+          return [geo, r, parte] as [THREE.BufferGeometry, Revest, string]
         })
-        .catch((e) => console.warn(`Modelo ${nome} (.glb) não carregou; usando o modelado.`, e)),
-    ),
-  )
+        modelos.set(nome, partes)
+      })
+      .catch((e) => console.warn(`Modelo ${nome} (.glb) não carregou; usando o modelado.`, e))
+    carregandoUm.set(nome, p)
+  }
+  return p
+}
+export function carregarModelos() {
+  carregando ??= Promise.all((Object.keys(MODELOS) as Modelo[]).filter((n) => !SO_LAZER.has(n)).map(carregarUm))
   return carregando
+}
+/** Baixa só estes modelos (uma vez cada): um espaço do lazer usa poucos e não precisa baixar todos. */
+export function carregarModelosDe(nomes: string[]) {
+  return Promise.all(nomes.filter((n): n is Modelo => n in MODELOS).map(carregarUm))
 }
 
 /** As malhas do modelo, já com os revestimentos, num grupo (sem fundir); null se ele não carregou. */
@@ -605,6 +661,12 @@ export function mesaApoio(d = 0.38, h = 0.6) {
   return pronto(g)
 }
 
+/** Mesa lateral Cone (Alfio Lisi, do .skp): tampo redondo de 84 cm sobre base em cone, 60 cm de altura. */
+export function mesaCone() {
+  const real = doModelo('mesa-cone')
+  return real ? pronto(real) : mesaApoio(0.5, 0.5)
+}
+
 /** Poste de luz do piso ao teto, preto, com dois spots (os do living). */
 export function posteLuz(h = 2.6) {
   const real = doModelo('poste-luz', 0, 0, 0, { a: h })
@@ -756,6 +818,15 @@ export function criadoMudo(l = 0.5, h = 0.5, p = 0.4) {
   return pronto(g)
 }
 
+/** Mesa de cabeceira Arco (Dopo, do .skp): gaveteiro sobre base curva de lâmina, 45 × 47 × 59 cm. */
+export function mesaCabeceiraArco() {
+  const real = comTextura('mesa-cabeceira-arco', {})
+  if (!real) return criadoMudo(0.45, 0.59, 0.47)
+  // A base são duas chapas de 2 cm deitadas no piso: a sombra de contato vai rente ao chão, por baixo delas.
+  real.userData.alturaSombra = 0.004
+  return real
+}
+
 /** Abajur de mesa: base de cerâmica e cúpula de linho acesa por dentro. */
 export function abajur(h = 0.5) {
   const real = doModelo('abajur', 0, 0, 0, { a: h })
@@ -791,6 +862,63 @@ export function cafeteira() {
   caixa(g, 0.1, 0.012, 0.1, 'inox', 0, 0.06, 0.12)
   cilindro(g, 0.035, 0.03, 0.08, 'louca', 0, 0.072, 0.12, 16)
   return pronto(g)
+}
+
+/** Chaleira elétrica Electrolux EKP75 (do .skp), na bancada. */
+export function chaleira() {
+  return semLuzAssada(comTextura('chaleira', {}) ?? new THREE.Group())
+}
+
+/** Leg press linear (7ball, do .skp), 1,86 × 1,15 × 1,51 m: para o fitness do lazer. */
+export function legPress() {
+  return comTextura('leg-press', {})
+}
+
+/** Quadro do .skp (tela com moldura de madeira, 1,25 m de largura): base em 0, costas na parede.
+ * Crimson Intersection (Hanna Dank) 1,25 × 0,95; Vík e Braies 2 (Mark Greathouse) 1,25 × 0,85. */
+export function quadroReal(nome: 'quadro-crimson' | 'quadro-vik' | 'quadro-braies', l: number, h: number) {
+  return comTextura(nome, {}) ?? quadro(l, h)
+}
+
+/** Almofada do .skp, em pé e um pouco deitada para trás (encostada).
+ * Botteh Modelo 110: 0,50 × 0,50; crochê Turim: 0,60 × 0,42. Fora da luz assada (malha cheia de detalhe). */
+export function almofada(nome: 'almofada-botteh' | 'almofada-turim', inclina = 0.3) {
+  const g = comTextura(nome, {})
+  if (!g) return new THREE.Group()
+  g.children[0].rotation.x = -inclina
+  return semLuzAssada(g)
+}
+
+/**
+ * Papel de parede Eucalipto Gold Line (COB Decor, do .skp): painel de 2 × 2,61 m com ramos de eucalipto
+ * à esquerda. Uma placa fina encostada na parede; `l` e `h` cortam a imagem (não esticam).
+ */
+export function papelParede(l = 2, h = 2.6) {
+  const t = new THREE.TextureLoader().load(urlPapelEucalipto)
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 8
+  t.repeat.set(Math.min(1, l / 2), Math.min(1, h / 2.61))
+  t.offset.set(0, 1 - t.repeat.y)
+  const mat = new THREE.MeshStandardMaterial({ map: t, roughness: 0.85 })
+  mat.name = 'papel-eucalipto'
+  const geo = new THREE.PlaneGeometry(l, h).translate(0, h / 2, 0)
+  const m = new THREE.Mesh(geo, mat)
+  m.receiveShadow = true
+  return m
+}
+
+/** Torradeira Electrolux TOP75 (do .skp), na bancada. */
+export function torradeira() {
+  return semLuzAssada(comTextura('torradeira', {}) ?? new THREE.Group())
+}
+
+/**
+ * Peça pequena de bancada: fica fora da luz assada (a oclusão quase não aparece nela e, com muitos vértices,
+ * era o que mais pesava no cálculo ao abrir o apartamento).
+ */
+function semLuzAssada<T extends THREE.Object3D>(o: T) {
+  o.userData.semLuzAssada = true
+  return o
 }
 
 /** Vaso sanitário de louça com caixa acoplada (Tripo); sem o .glb, o do catálogo. */
@@ -1292,7 +1420,10 @@ export function torreCozinha(l: number, geladeira: number, h = 2.4, lado: 1 | -1
   const xt = lado * (-l / 2 + lt / 2)
   caixa(g, lt, h, p - 0.02, 'freijo', xt, 0, -0.01)
   caixa(g, Math.min(lt - 0.06, 0.6), 0.45, 0.02, 'tv', xt, 0.9, p / 2)
-  caixa(g, Math.min(lt - 0.06, 0.6), 0.38, 0.02, 'tv', xt, 1.42, p / 2)
+  // Nicho de cima: o micro-ondas Electrolux MI41S de embutir (do .skp); sem ele, o painel escuro.
+  const micro = comTextura('micro-ondas', {})
+  if (micro) micro.position.set(xt, 1.42 + (0.38 - 0.323) / 2, p / 2 + 0.02 - 0.402 / 2)
+  else caixa(g, Math.min(lt - 0.06, 0.6), 0.38, 0.02, 'tv', xt, 1.42, p / 2)
   caixa(g, Math.min(lt - 0.06, 0.56), 0.02, 0.03, 'inox', xt, 1.3, p / 2 + 0.01)
   const xg = lado * (l / 2 - geladeira / 2)
   // Geladeira inox de duas portas (Tripo); sem o .glb, a caixa com os puxadores.
@@ -1304,7 +1435,10 @@ export function torreCozinha(l: number, geladeira: number, h = 2.4, lado: 1 | -1
     for (const s of [-1, 1]) caixa(g, 0.02, 0.9, 0.03, 'inox', xg + s * 0.05, 0.6, p / 2 + 0.02)
   }
   caixa(g, geladeira, h - 1.87, p - 0.02, 'freijo', xg, 1.87, -0.01)
-  return pronto(g)
+  // O micro-ondas entra depois do `pronto` (ele refaria as UVs e apagaria a textura do painel).
+  const r = pronto(g)
+  if (micro) r.add(micro)
+  return r
 }
 
 /** Lavanderia: gabinete branco com tampo escuro, tanque e lava e seca grafite de abertura frontal. */

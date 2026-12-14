@@ -157,7 +157,15 @@ export type Cena3D = {
   /** Direção de onde vem o sol (para a sombra). */
   sol: THREE.Vector3
   externo: boolean
+  /** Seção das paredes na altura do corte da planta 3D (`CORTE_PLANTA`), em planta: x0, z0, x1, z1. */
+  secao?: Rect[]
 }
+
+/**
+ * Altura (m) em que a planta 3D corta as paredes: logo abaixo das vergas das portas (2,10 m), para as
+ * portas aparecerem inteiras (com a maçaneta no meio) e o vão não ficar tampado pela verga.
+ */
+export const CORTE_PLANTA = 2.08
 
 // --- Materiais ---------------------------------------------------------------------------
 
@@ -439,6 +447,8 @@ export class Obra {
   private baldesTeto = new Map<Revest, THREE.BufferGeometry[]>()
   /** Caixas que barram o passo (só paredes, vidros e guarda-corpos), em planta: x0, z0, x1, z1. */
   obstaculos: Rect[] = []
+  /** Caixas cortadas pelo plano da planta 3D (paredes, vidros), em planta: a tampa cinza do corte. */
+  secao: Rect[] = []
   /** Áreas que barram o passo com o contorno exato (a água das piscinas), em planta. */
   poligonos: [number, number][][] = []
   /** Peças prontas (portas) que entram no grupo na montagem. */
@@ -485,6 +495,7 @@ export class Obra {
     })
     g.dispose()
     if (opcoes.barra) this.obstaculos.push([ax, az, bx, bz])
+    if (!opcoes.teto && ay < CORTE_PLANTA && by > CORTE_PLANTA) this.secao.push([ax, az, bx, bz])
   }
 
   geometria(r: Revest, g: THREE.BufferGeometry, teto = false) {

@@ -1,3 +1,4 @@
+import { ambientesProntos } from '../data/ambientesProntos'
 import { useSyncExternalStore } from 'react'
 import type { TipoTextura } from './texturas'
 
@@ -500,15 +501,38 @@ export const coresSituacao: Record<Situacao, string> = { livre: '#3f9d5c', apert
 const CHAVE = 'ambiente'
 const id = () => Math.random().toString(36).slice(2, 10)
 
+/**
+ * Fachada salva com peça largada longe da casa (antes do limite do terreno, uma fileira de arbustos foi parar
+ * além do gramado): a peça volta para o lugar dela no ambiente pronto. Só mexe no que está a mais de 6 m da casa.
+ */
+function devolverPerdidas(a: Ambiente): Ambiente {
+  if (!a.planta.fachada) return a
+  const pronto = ambientesProntos.find((p) => p.nome === a.nome)
+  if (!pronto) return a
+  const xs = a.planta.cantos.map((c) => c.x)
+  const ys = a.planta.cantos.map((c) => c.y)
+  const longe = (i: Item) =>
+    i.x != null && i.y != null && (i.x < Math.min(...xs) - 600 || i.x > Math.max(...xs) + 600 || i.y < Math.min(...ys) - 600 || i.y > Math.max(...ys) + 600)
+  const usados = new Set<number>()
+  const itens = a.itens.map((i) => {
+    if (!longe(i)) return i
+    const k = pronto.itens.findIndex((o, n) => !usados.has(n) && o.slug === i.slug && o.medidas?.l === i.medidas?.l)
+    if (k < 0) return i
+    usados.add(k)
+    return { ...i, x: pronto.itens[k].x, y: pronto.itens[k].y, giro: pronto.itens[k].giro }
+  })
+  return { ...a, itens }
+}
+
 const ler = (): Ambiente => {
   try {
     const salvo = JSON.parse(localStorage.getItem(CHAVE) ?? 'null') as Ambiente | null
     if ((salvo?.planta?.cantos?.length ?? 0) >= 3 && salvo && Array.isArray(salvo.itens))
-      return {
+      return devolverPerdidas({
         ...salvo,
         planta: { ...salvo.planta, janelas: salvo.planta.janelas ?? [] },
         acabamento: { ...acabamentoPadrao, ...salvo.acabamento },
-      }
+      })
   } catch {
     // Sem acesso ao armazenamento (aba anônima, prévia): começa do zero.
   }

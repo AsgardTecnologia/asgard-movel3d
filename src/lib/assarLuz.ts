@@ -76,7 +76,9 @@ type Vertice = { malha: THREE.Mesh; indices: number[] }
  * Assa a luz nos `alvos` (móveis já na posição final dentro de `raiz`). `teto` não bloqueia luz.
  * Não altera nada se der errado (a cena continua como era).
  */
-export function assarLuz(raiz: THREE.Object3D, alvos: THREE.Object3D[], teto: THREE.Object3D[] = []) {
+export function assarLuz(raiz: THREE.Object3D, todos: THREE.Object3D[], teto: THREE.Object3D[] = []) {
+  // Peças marcadas (eletros pequenos de bancada) ficam de fora: pouco ganho, muito vértice.
+  const alvos = todos.filter((o) => !o.userData.semLuzAssada)
   if (!alvos.length || typeof document === 'undefined') return
   let r: THREE.WebGLRenderer | null = null
   const cena = new THREE.Scene()
@@ -380,7 +382,7 @@ function sombrasDeContato(r: THREE.WebGLRenderer, alvos: THREE.Object3D[]) {
     side: THREE.DoubleSide,
   })
   const cam = new THREE.OrthographicCamera()
-  const feitas: { alvo: THREE.Object3D; alfa: Float32Array; caixa: THREE.Box3; vp: THREE.Matrix4 }[] = []
+  const feitas: { alvo: THREE.Object3D; alfa: Float32Array; caixa: THREE.Box3; vp: THREE.Matrix4; alturaSombra: number }[] = []
   const px = new Uint8Array(CELULA * CELULA * 4)
   const corAntes = r.getClearColor(new THREE.Color())
   const alfaAntes = r.getClearAlpha()
@@ -391,6 +393,10 @@ function sombrasDeContato(r: THREE.WebGLRenderer, alvos: THREE.Object3D[]) {
     const base = caixa.min.y
     // Só o que encosta no chão (nada de sombra flutuando sob o livro da mesa ou o quadro na parede).
     if (base > NO_CHAO) continue
+    let alturaSombra = 0.018
+    o.traverse((x) => {
+      if (typeof x.userData.alturaSombra === 'number') alturaSombra = Math.min(alturaSombra, x.userData.alturaSombra)
+    })
     const cx = (caixa.min.x + caixa.max.x) / 2
     const cz = (caixa.min.z + caixa.max.z) / 2
     const meio = Math.max(caixa.max.x - caixa.min.x, caixa.max.z - caixa.min.z) / 2 + FOLGA
@@ -432,7 +438,7 @@ function sombrasDeContato(r: THREE.WebGLRenderer, alvos: THREE.Object3D[]) {
     // Borda da célula zerada (sem "vazar" para a vizinha no atlas).
     for (let i = 0; i < CELULA; i++)
       for (const k of [i, (CELULA - 1) * CELULA + i, i * CELULA, i * CELULA + CELULA - 1]) alfa[k] = 0
-    feitas.push({ alvo: o, alfa, caixa: new THREE.Box3(new THREE.Vector3(cx - meio, base, cz - meio), new THREE.Vector3(cx + meio, base, cz + meio)), vp: new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse) })
+    feitas.push({ alvo: o, alfa, caixa: new THREE.Box3(new THREE.Vector3(cx - meio, base, cz - meio), new THREE.Vector3(cx + meio, base, cz + meio)), vp: new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse) , alturaSombra })
   }
   r.setRenderTarget(null)
   r.setClearColor(corAntes, alfaAntes)
@@ -475,8 +481,9 @@ function sombrasDeContato(r: THREE.WebGLRenderer, alvos: THREE.Object3D[]) {
     const col = k % cols
     const lin = Math.floor(k / cols)
     const { min, max } = f.caixa
-    // Acima do tapete (≈ 1,4 cm) e rente ao piso.
-    const y = min.y + 0.018
+    // Acima do tapete (≈ 1,4 cm) e rente ao piso; mais baixa se a peça pedir (`userData.alturaSombra`):
+    // numa base de chapa fina no chão (a mesa de cabeceira Arco) a sombra ficava por cima da chapa.
+    const y = min.y + f.alturaSombra
     const cantos = [
       [min.x, max.z],
       [max.x, max.z],

@@ -464,7 +464,9 @@ function Imersao({ aberta, aoTrocar, aoFechar }: { aberta: Aberta; aoTrocar: (a:
           />
         )}
         {aberta.ver === 'lazer' && <ExpPasseio key="lazer" tipo="lazer" item={aberta.item} aoItem={(item) => aoTrocar({ ver: 'lazer', item })} />}
-        {aberta.ver === 'planta' && <ExpPlanta item={aberta.item} aoItem={(item) => aoTrocar({ ver: 'planta', item })} />}
+        {aberta.ver === 'planta' && (
+          <ExpPlanta item={aberta.item} aoItem={(item) => aoTrocar({ ver: 'planta', item })} aoAndar={() => aoTrocar({ ver: 'apartamento' })} />
+        )}
       </div>
     </div>
   )
@@ -793,20 +795,40 @@ function ExpPasseio({ tipo: base, item, aoItem, aoFotos }: PropsExp & { tipo: 'a
   )
 }
 
-function ExpPlanta({ item, aoItem }: PropsExp) {
+function ExpPlanta({ item, aoItem, aoAndar }: PropsExp & { aoAndar: () => void }) {
   const p = plantas.find((x) => x.id === item) ?? plantas[0]
+  const [ra, setRa] = useState(false)
   return (
     <>
+      {/* A planta em 3D: o apartamento modelado, visto de cima, com as paredes cortadas como no desenho. */}
+      <Passeio3D tipo={p.id === 'planta-b' ? 'apartamento-b' : 'apartamento'} modo="planta" />
       <Chips opcoes={plantas.map((x) => ({ id: x.id, rotulo: `${x.nome} · ${x.area} m²` }))} valor={p.id} aoEscolher={aoItem} />
-      <PainelRA
-        chave={`planta-${p.id}`}
-        gerar={() => criarPlantaNoPiso(p)}
-        alt={`${p.nome}, ${p.area} m², em escala real`}
-        rotulo="Caminhar pela planta (1:1)"
-        dica={`A planta ocupa ≈ ${p.largura.toFixed(1)} × ${p.profundidade.toFixed(1)} m. Use um espaço amplo (garagem, quintal, salão) e ande pelos cômodos.`}
-        orbita="0deg 25deg auto"
-        qr={{ ver: 'planta', item: p.id }}
-      />
+      <p className="pointer-events-none absolute top-16 left-3 z-10 hidden rounded-2xl bg-black/40 px-3 py-2 text-[11px] leading-snug text-white/85 backdrop-blur-md sm:block">
+        Arraste para girar · role ou pince para aproximar
+      </p>
+      <BarraInferior
+        acao={
+          <div className="flex gap-2 sm:justify-center">
+            <BotaoSecundario onClick={aoAndar} rotulo="Andar por dentro do apartamento em 3D">
+              Andar por dentro
+            </BotaoSecundario>
+            <BotaoRA onClick={() => setRa(true)}>Caminhar pela planta em RA</BotaoRA>
+          </div>
+        }
+      >
+        {null}
+      </BarraInferior>
+      <GavetaRA aberta={ra} aoFechar={() => setRa(false)} voltar="Voltar ao 3D">
+        <PainelRA
+          chave={`planta-${p.id}`}
+          gerar={() => criarPlantaNoPiso(p)}
+          alt={`${p.nome}, ${p.area} m², em escala real`}
+          rotulo="Caminhar pela planta (1:1)"
+          dica={`A planta ocupa ≈ ${p.largura.toFixed(1)} × ${p.profundidade.toFixed(1)} m. Use um espaço amplo (garagem, quintal, salão) e ande pelos cômodos.`}
+          orbita="0deg 25deg auto"
+          qr={{ ver: 'planta', item: p.id }}
+        />
+      </GavetaRA>
     </>
   )
 }

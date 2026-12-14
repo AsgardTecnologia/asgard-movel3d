@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
@@ -8,7 +9,7 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js'
 import { montarApartamento } from '../../lib/bellverApto'
-import { esconderPisados, pisaveis, type Cena3D, type Pisavel, type Ponto } from '../../lib/bellverCena'
+import { CORTE_PLANTA, esconderPisados, pisaveis, type Cena3D, type Pisavel, type Ponto } from '../../lib/bellverCena'
 import { ambienteLazer, ambientesLazer, montarLazer } from '../../lib/bellverLazer'
 import { anguloDaTela, ligarGiroscopio, quaternionDoCelular, rumoDe, yawDe, type Orientacao } from '../../lib/giroscopio'
 import { RaPropria, suportaRaPropria, type EstadoRa, type PosicaoRa } from '../../lib/raPropria'
@@ -23,10 +24,12 @@ import { abrirCameraAngular, campoVertical, ouvirPassos, pedirSensores, type Cam
  * - Andar: joystick (ou WASD), arrastar para olhar ou mover o celular (giroscópio), tocar no chão para ir até lá.
  *   Paredes e móveis barram o passo.
  * - Maquete: o modelo inteiro visto de cima, sem o forro, girando com o dedo.
+ * - Planta: vista de cima com as paredes cortadas a `CORTE_PLANTA` do chão (como no desenho de arquitetura),
+ *   tampa cinza no corte e móveis em 3D.
  */
 
 export type TipoCena = 'apartamento' | 'apartamento-b' | 'lazer'
-export type ModoPasseio = 'andar' | 'maquete'
+export type ModoPasseio = 'andar' | 'maquete' | 'planta'
 
 const OLHOS = 1.6
 /** Na RA, a altura do celular na mão (o piso de verdade fica nessa distância abaixo). */
@@ -216,7 +219,7 @@ export function Passeio3D({ tipo, ponto, modo, aoCarregar, aoComodo, entrarRaRef
 
   useEffect(() => {
     if (!pronto) return
-    if (modo === 'maquete' && motor.current?.emRa) {
+    if (modo !== 'andar' && motor.current?.emRa) {
       motor.current.sairRa()
       setRa('fora')
     }
@@ -894,6 +897,49 @@ function Planta({ mapa, pos, grande, children }: { mapa: Mapa; pos: PosicaoRa; g
   )
 }
 
+/**
+ * Contorno (x0, z0, x1, z1, no sistema do móvel) de onde o plano da planta 3D corta o móvel: os pontos em
+ * que os triângulos atravessam `CORTE_PLANTA`. Sem corte (móvel baixo ou todo acima), null.
+ */
+function secaoDoMovel(o: THREE.Object3D): [number, number, number, number, number] | null {
+  o.updateMatrixWorld(true)
+  const paraMovel = o.matrixWorld.clone().invert()
+  const a = new THREE.Vector3()
+  const b = new THREE.Vector3()
+  const p = new THREE.Vector3()
+  let x0 = Infinity
+  let z0 = Infinity
+  let x1 = -Infinity
+  let z1 = -Infinity
+  let y = 0
+  const caixa = new THREE.Box3()
+  o.traverse((f) => {
+    const m = f as THREE.Mesh
+    if (!m.isMesh) return
+    caixa.setFromObject(m)
+    if (caixa.min.y >= CORTE_PLANTA || caixa.max.y <= CORTE_PLANTA) return
+    const pos = m.geometry.getAttribute('position')
+    const idx = m.geometry.getIndex()
+    const n = idx ? idx.count : pos.count
+    const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+    for (let t = 0; t + 2 < n; t += 3) {
+      for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, idx ? idx.getX(t + k) : t + k).applyMatrix4(m.matrixWorld)
+      for (let k = 0; k < 3; k++) {
+        a.copy(v[k])
+        b.copy(v[(k + 1) % 3])
+        if ((a.y - CORTE_PLANTA) * (b.y - CORTE_PLANTA) > 0 || a.y === b.y) continue
+        p.lerpVectors(a, b, (CORTE_PLANTA - a.y) / (b.y - a.y)).applyMatrix4(paraMovel)
+        if (p.x < x0) x0 = p.x
+        if (p.x > x1) x1 = p.x
+        if (p.z < z0) z0 = p.z
+        if (p.z > z1) z1 = p.z
+        y = p.y
+      }
+    }
+  })
+  return x1 - x0 > 0.03 && z1 - z0 > 0.03 ? [x0, z0, x1, z1, y] : null
+}
+
 /** O three.js do passeio. */
 class Motor {
   private renderer: THREE.WebGLRenderer
@@ -905,6 +951,9 @@ class Motor {
   private cena: Cena3D | null = null
   private fundo: THREE.Texture | null = null
   private fundoMaquete = new THREE.Color('#2b302c')
+  /** Planta 3D: o plano que corta as paredes e a tampa cinza do corte (feita a cada cena). */
+  private corte = new THREE.Plane(new THREE.Vector3(0, -1, 0), CORTE_PLANTA)
+  private tampa: THREE.Group | null = null
   private modoAtual: ModoPasseio = 'andar'
   private pos = new THREE.Vector2(0, 0)
   private yaw = 0
@@ -1085,22 +1134,101 @@ class Motor {
     s.far = r * 4
     s.updateProjectionMatrix()
     this.renderer.shadowMap.needsUpdate = true
+    // O primeiro cômodo fica pronto para quando a pessoa for andar, sem sair da maquete ou da planta.
+    const modo = this.modoAtual
     this.irPara(cena.pontos[0].id)
-    this.modo(this.modoAtual)
+    this.montarTampa()
+    this.modo(modo)
+  }
+
+  /**
+   * Tampa do corte da planta 3D: um retângulo cinza em cima de cada parede cortada e uma tampa clara em
+   * cima de cada móvel cortado (sem ela, de cima se via o miolo oco do armário).
+   */
+  private montarTampa() {
+    if (this.tampa) {
+      this.cena3d.remove(this.tampa)
+      this.tampa.traverse((o) => {
+        const m = o as THREE.Mesh
+        if (m.isMesh && m.name === 'tampa-planta') m.geometry.dispose()
+      })
+      for (const m of new Set(this.tampa.children.map((o) => (o as THREE.Mesh).material as THREE.Material))) m.dispose()
+      this.tampa = null
+    }
+    const c = this.cena
+    if (!c || c.externo) return
+    const tampa = new THREE.Group()
+    tampa.name = 'tampa'
+    const cinza = new THREE.MeshBasicMaterial({ color: '#5d615e', toneMapped: false })
+    if (c.secao?.length) {
+      const y = CORTE_PLANTA - 0.003
+      const partes = c.secao.map(([x0, z0, x1, z1]) =>
+        new THREE.PlaneGeometry(x1 - x0, z1 - z0)
+          .rotateX(-Math.PI / 2)
+          .translate((x0 + x1) / 2, y, (z0 + z1) / 2),
+      )
+      const g = mergeGeometries(partes)
+      for (const p of partes) p.dispose()
+      if (g) {
+        const m = new THREE.Mesh(g, cinza)
+        m.name = 'tampa-planta'
+        tampa.add(m)
+      }
+    }
+    // Móveis cortados (armários, geladeira, painéis): uma tampa lisa sobre o contorno do corte, no
+    // sistema do próprio móvel (gira com ele). Folhagem e luminárias, não.
+    const clara = new THREE.MeshBasicMaterial({ color: '#b8b2a8', toneMapped: false })
+    for (const { o } of this.pisados) {
+      // Árvores e vasos com planta (tronco, folhagem, modelo de uma peça só): o corte não vira tampa.
+      let folhagem = false
+      o.traverse((f) => {
+        const mm = (f as THREE.Mesh).material as THREE.Material | undefined
+        if (mm && !Array.isArray(mm) && /tronco|folha|galho|planta|^Modelo$/i.test(mm.name)) folhagem = true
+      })
+      if (folhagem) continue
+      const r = secaoDoMovel(o)
+      if (!r || (r[2] - r[0] < 0.12 && r[3] - r[1] < 0.12)) continue
+      const [x0, z0, x1, z1, y] = r
+      const g = new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, y - 0.004, (z0 + z1) / 2)
+      const m = new THREE.Mesh(g, clara)
+      m.name = 'tampa-planta'
+      m.matrixAutoUpdate = false
+      m.matrix.copy(o.matrixWorld)
+      tampa.add(m)
+    }
+    tampa.visible = this.modoAtual === 'planta'
+    this.tampa = tampa
+    this.cena3d.add(tampa)
   }
 
   modo(m: ModoPasseio) {
     this.modoAtual = m
     const c = this.cena
     if (!c) return
-    // Na maquete, sem forro: dá para ver os cômodos por cima. E todos os móveis à vista.
+    // Na maquete e na planta, sem forro: dá para ver os cômodos por cima. E todos os móveis à vista.
     for (const t of c.teto) t.visible = m === 'andar'
-    if (m === 'maquete') esconderPisados(this.pisados)
+    if (m !== 'andar') esconderPisados(this.pisados)
+    // Planta: tudo acima do corte some (paredes, armários altos, luminárias); a tampa fecha o corte.
+    this.renderer.clippingPlanes = m === 'planta' ? [this.corte] : []
+    if (this.tampa) this.tampa.visible = m === 'planta'
     // De cima, a paisagem (feita para ser vista na altura dos olhos) vira um chão estranho: fundo neutro.
     this.cena3d.background = m === 'andar' ? this.fundo : this.fundoMaquete
     this.renderer.shadowMap.needsUpdate = true
-    this.orbita.enabled = m === 'maquete'
-    if (m === 'maquete') {
+    this.orbita.enabled = m !== 'andar'
+    this.orbita.maxPolarAngle = grau(m === 'planta' ? 50 : 82)
+    if (m === 'planta') {
+      // De cima, enquadrando a planta inteira (girar e inclinar um pouco continua dando).
+      this.camera.fov = 35
+      const larg = c.mapa?.larg ?? c.raio * 2
+      const prof = c.mapa?.prof ?? c.raio * 2
+      const t = Math.tan(grau(this.camera.fov) / 2)
+      const dist = Math.max(prof / 2 / t, larg / 2 / (t * Math.max(this.camera.aspect, 0.3))) * 1.08 + CORTE_PLANTA
+      this.orbita.target.set(c.centro.x, 0, c.centro.z)
+      this.camera.position.set(c.centro.x, dist, c.centro.z + 0.001)
+      this.orbita.minDistance = 3
+      this.orbita.maxDistance = dist * 1.6
+      this.orbita.update()
+    } else if (m === 'maquete') {
       this.orbita.target.copy(c.centro)
       this.camera.position.set(c.centro.x + c.raio * 0.55, c.raio * 1.15, c.centro.z + c.raio * 0.95)
       this.camera.fov = 45
@@ -1123,7 +1251,7 @@ class Motor {
     this.pitch = grau(p.pitch ?? -5)
     this.alvo = null
     if (this.ajusteYaw != null && this.orientacao) this.ajusteYaw = null
-    if (this.modoAtual === 'maquete') this.modo('andar')
+    if (this.modoAtual !== 'andar') this.modo('andar')
   }
 
   async ligarGiroscopio() {
@@ -1511,8 +1639,8 @@ class Motor {
     const c = this.cena
     if (!c || c.externo || agora - this.ultimaLuz < 300) return
     this.ultimaLuz = agora
-    const px = this.modoAtual === 'maquete' ? c.centro.x : this.pos.x
-    const pz = this.modoAtual === 'maquete' ? c.centro.z : this.pos.y
+    const px = this.modoAtual !== 'andar' ? c.centro.x : this.pos.x
+    const pz = this.modoAtual !== 'andar' ? c.centro.z : this.pos.y
     const perto = c.pontos
       .map((q) => ({ x: q.cx ?? q.x, z: q.cz ?? q.z }))
       .filter((q, i, l) => l.findIndex((o) => Math.hypot(o.x - q.x, o.z - q.z) < 0.8) === i)
@@ -1543,7 +1671,7 @@ class Motor {
     const dt = Math.min(0.05, ms / 1000)
     this.ultimo = agora
     this.ajustarResolucao(ms, agora)
-    if (this.modoAtual === 'maquete') this.orbita.update()
+    if (this.modoAtual !== 'andar') this.orbita.update()
     else {
       this.andar(dt)
       const alvoCam = new THREE.Vector3(this.pos.x, this.emRa ? OLHOS_RA : OLHOS, this.pos.y)

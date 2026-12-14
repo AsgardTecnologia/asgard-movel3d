@@ -9,8 +9,11 @@ import type { Ambiente, Acabamento, Item, Planta } from './ambiente'
 import type { CenaAmbiente } from './cena3d'
 import { totem } from './totem'
 
-/** Lado máximo das texturas no arquivo: as do piso e das paredes se repetem, 1024 px sobra e o arquivo fica leve. */
-const TEXTURA_MAX = 1024
+/**
+ * Lado máximo das texturas no arquivo. As que se repetem já têm 1024 px; o atlas com a luz assada da fachada
+ * (assarFachada.ts) cobre a casa inteira numa textura só e precisa do tamanho dele.
+ */
+const TEXTURA_MAX = 4096
 
 /** O ambiente da tela, no andar `andar` (0 = o primeiro), como GLB binário em memória. */
 export async function gerarGLB(cena: CenaAmbiente, andar = 0): Promise<ArrayBuffer> {

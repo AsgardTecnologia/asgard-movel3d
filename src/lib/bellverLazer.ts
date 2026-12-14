@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three'
 import { assarLuz } from './assarLuz'
+import { carregarModelosDe } from './bellverMoveis'
 import {
   colocarMoveis,
   montarPlanta,
@@ -310,9 +311,9 @@ function cruzar(a: Rect, b: Rect): Rect | null {
 
 /** Um espaço do lazer, sozinho: só o que está no recorte dele, num gramado fechado por cerca viva. */
 export async function montarLazer(id: IdAmbiente = 'piscina'): Promise<Cena3D> {
-  await prepararFotos()
   const amb = ambienteLazer(id)
   const det = detalhes[amb.id]
+  await Promise.all([prepararFotos(), carregarModelosDe(det.modelos ?? [])])
   const R = det.recorte ?? amb.recorte
   const grupo = new THREE.Group()
   grupo.name = 'Bellver - ' + amb.nome

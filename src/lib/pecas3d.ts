@@ -6,7 +6,7 @@ import { buscarPeca, coresPadrao, type Medidas, type Peca } from '../data/pecas'
 import type { OpcaoCor } from './ambiente'
 import { desenhoReboco, mapasDeRelevo } from './relevo'
 import { asperezaTextura, projetarUV, textura } from './texturas'
-import { texturaFotoNaCor } from './texturasFoto'
+import { texturaFolhagem, texturaFotoNaCor } from './texturasFoto'
 
 /**
  * Peças de ambientação montadas com formas simples. Unidades em metros, chão em y = 0,
@@ -113,6 +113,25 @@ const acabamentoDe = (op: OpcaoCor, forcarTextura?: OpcaoCor['textura']) => {
     m.roughness = 0.72
   }
   return m
+}
+
+/** Casca fotografada no tronco e nos galhos (o cilindro marrom liso entregava a árvore de mentira). */
+let casca: THREE.MeshStandardMaterial | null = null
+function cascaMat(): THREE.Material {
+  const t = texturaFotoNaCor('casca', '#6b5b4c', 512)
+  if (!t) return fixos.tronco
+  if (casca?.map?.source !== t.mapa.source) {
+    // UV do cilindro: a volta inteira em u e a altura em v. Repete mais na altura (casca alongada).
+    const rep = (x: THREE.Texture) => {
+      const c = x.clone()
+      c.repeat.set(1, 3.5)
+      c.needsUpdate = true
+      return c
+    }
+    casca = new THREE.MeshStandardMaterial({ map: rep(t.mapa), normalMap: rep(t.foto.normal), roughnessMap: rep(t.foto.aspereza), roughness: 1 })
+    casca.normalScale.setScalar(t.foto.config.relevo)
+  }
+  return casca
 }
 
 /** Foto usada por cada tipo de acabamento das peças (em `public/texturas`). */
@@ -889,17 +908,23 @@ const construtores: Record<string, Construtor> = {
 
   planta(g, { l, a }, mat, r) {
     const altVaso = Math.min(0.45, a * 0.33)
-    cilindro(g, l * 0.3, l * 0.22, altVaso, mat('vaso'), 0, 0, 0, 32)
-    malha(g, new THREE.TorusGeometry(l * 0.3, 0.008, 8, 40), mat('vaso'), 0, altVaso, 0).rotation.x = Math.PI / 2
-    cilindro(g, l * 0.29, l * 0.29, 0.01, fixos.terra, 0, altVaso - 0.025, 0, 32)
+    // Vaso fosco (cimento/fibra pintado), sem o brilho de plástico.
+    const vaso = (mat('vaso') as THREE.MeshStandardMaterial).clone()
+    vaso.roughness = Math.max(vaso.roughness, 0.82)
+    vaso.metalness = 0
+    if (vaso instanceof THREE.MeshPhysicalMaterial) vaso.clearcoat = 0
+    cilindro(g, l * 0.3, l * 0.22, altVaso, vaso, 0, 0, 0, 32)
+    malha(g, new THREE.TorusGeometry(l * 0.3, 0.008, 8, 40), vaso, 0, altVaso, 0).rotation.x = Math.PI / 2
+    // Terra logo acima da tampa do vaso (antes ficava escondida embaixo dela, e aparecia o vaso no lugar).
+    cilindro(g, l * 0.29, l * 0.29, 0.01, fixos.terra, 0, altVaso - 0.004, 0, 32)
     folhas(g, mat('folhas'), r, l / 2, altVaso, a)
   },
 
   arvore(g, { l, a }, mat, r) {
-    const tronco = cilindro(g, 0.07, 0.14, a * 0.55, fixos.tronco, 0, 0, 0, 12)
+    const tronco = cilindro(g, 0.07, 0.14, a * 0.55, cascaMat(), 0, 0, 0, 16)
     tronco.rotation.z = 0.04
     for (let i = 0; i < 3; i++) {
-      const galho = cilindro(g, 0.025, 0.05, a * 0.22, fixos.tronco, 0, a * (0.38 + i * 0.07), 0, 8)
+      const galho = cilindro(g, 0.025, 0.05, a * 0.22, cascaMat(), 0, a * (0.38 + i * 0.07), 0, 8)
       galho.rotation.set((r() - 0.5) * 1.2, 0, (r() - 0.5) * 1.4)
     }
     copa(g, mat('folhas'), r, l / 2, a * 0.42, a, 11)
@@ -907,17 +932,18 @@ const construtores: Record<string, Construtor> = {
 
   arbusto(g, { l, p, a }, mat, r) {
     const f = mat('folhas')
-    const ramos = [ramoMat(f, 0), ramoMat(f, 0.15), ramoMat(f, -0.2)]
+    const ramos = [ramoMat(f, 0, true), ramoMat(f, 0.15, true), ramoMat(f, -0.2, true)]
     const n = Math.max(1, Math.round(l / 0.5))
     for (let i = 0; i < n; i++) {
       const x = -l / 2 + (l / n) * (i + 0.5)
       for (let k = 0; k < 3; k++) {
-        const raio = Math.min(a, p, l / n) * (0.45 + r() * 0.2)
-        const cx = x + (r() - 0.5) * 0.15
+        // Tufos de tamanhos diferentes, encavalados: lê como uma massa plantada, não uma fileira de bolas iguais.
+        const raio = Math.min(a, p, l / n) * (0.4 + r() * 0.32)
+        const cx = x + (r() - 0.5) * (l / n) * 0.7
         const cy = raio * 0.75 + r() * 0.1
         const cz = (r() - 0.5) * p * 0.3
-        tufo(g, raio * 0.75, folhagemMat(f, -0.4), cx, cy, cz, r)
-        ramagem(g, ramos[k % ramos.length], r, cx, cy, cz, raio, raio * 0.8, raio)
+        tufo(g, raio * 0.58, folhagemMat(f, -0.72), cx, cy, cz, r)
+        ramagem(g, ramos[k % ramos.length], r, cx, cy, cz, raio, raio * 0.8, raio, 5)
       }
     }
   },
@@ -1151,7 +1177,10 @@ function tecidoRoupa(cor: string) {
 /** Folhagem num tom próximo da cor escolhida, com um leve brilho de folha. */
 function folhagemMat(base: Mat, t: number) {
   const m = variante(base, t) as THREE.MeshStandardMaterial
-  m.roughness = 0.7
+  // Miolo da copa: fosco (sem brilho de plástico), a sombra entre as folhas.
+  m.roughness = 1
+  // Quase sem reflexo do céu: o miolo aparecendo entre as folhas não pode brilhar como bola de plástico.
+  m.envMapIntensity = 0.12
   m.side = THREE.DoubleSide
   return m
 }
@@ -1189,8 +1218,8 @@ function copa(g: THREE.Group, base: Mat, r: () => number, raio: number, y0: numb
     const x = Math.cos(ang) * d
     const z = Math.sin(ang) * d
     // Miolo escuro (sombra dentro da copa) coberto por ramos de folhas recortadas.
-    tufo(g, tam * 0.72, folhagemMat(base, -0.45), x, y, z, r)
-    ramagem(g, folhas[i % folhas.length], r, x, y, z, tam, tam * 0.85, tam)
+    tufo(g, tam * 0.45, folhagemMat(base, -0.6), x, y, z, r)
+    ramagem(g, folhas[i % folhas.length], r, x, y, z, tam, tam * 0.85, tam, 3.2)
   }
 }
 
@@ -1231,13 +1260,25 @@ function texturaRamo() {
   return spriteRamo
 }
 
-/** Material dos ramos: folhas recortadas por transparência (sem ordenar), na cor escolhida para as folhas. */
-function ramoMat(base: Mat, t: number) {
+/**
+ * Material dos ramos: folhas recortadas por transparência (sem ordenar), na cor escolhida para as folhas.
+ * Folhas fotografadas quando a foto já chegou (`miudo`: folhinhas de buxinho, para arbustos); senão, o desenho.
+ */
+function ramoMat(base: Mat, t: number, miudo = false) {
+  // Variação de tom puxando para o verde-amarelado das pontas novas (clarear para o branco deixava as folhas
+  // com cara de empoeiradas).
+  const cor = (base as THREE.MeshStandardMaterial).color.clone()
+  if (t > 0) cor.lerp(new THREE.Color('#9fb455'), t)
+  else cor.multiplyScalar(1 + t)
   const m = new THREE.MeshStandardMaterial({
-    color: (variante(base, t) as THREE.MeshStandardMaterial).color,
-    map: texturaRamo(),
+    color: cor,
+    map: texturaFolhagem(miudo ? 'ramo-miudo' : 'ramo') ?? texturaRamo(),
     alphaTest: 0.5,
-    roughness: 0.6,
+    // Sombra de dentro da copa/arbusto pintada em cada ramo (ver `ramagem`).
+    vertexColors: true,
+    // Fosco e com pouco reflexo do céu: o ramo visto de lado (na borda da copa) não fica com contorno branco.
+    roughness: 1,
+    envMapIntensity: 0.35,
   })
   m.shadowSide = THREE.DoubleSide
   return m
@@ -1247,11 +1288,12 @@ function ramoMat(base: Mat, t: number) {
  * Ramos espalhados na casca de um elipsoide, virados para fora (com inclinação aleatória). As normais
  * apontam para fora do volume, então a copa inteira recebe luz como uma massa macia, sem parecer escamas.
  */
-function ramagem(g: THREE.Group, mat: Mat, r: () => number, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number) {
+function ramagem(g: THREE.Group, mat: Mat, r: () => number, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, densidade = 1.6) {
   const area = 4 * Math.PI * ((rx + ry + rz) / 3) ** 2
   const tam = Math.max(0.12, Math.min(0.45, ((rx + ry + rz) / 3) * 0.55))
-  const n = Math.max(14, Math.min(140, Math.round((area / (tam * tam)) * 1.6)))
+  const n = Math.max(14, Math.min(240, Math.round((area / (tam * tam)) * densidade)))
   const geos: THREE.BufferGeometry[] = []
+  const tons: number[] = []
   const fora = new THREE.Vector3()
   const centro = new THREE.Vector3(cx, cy, cz)
   for (let i = 0; i < n; i++) {
@@ -1266,6 +1308,10 @@ function ramagem(g: THREE.Group, mat: Mat, r: () => number, cx: number, cy: numb
     p.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), olhar))
     p.translate(cx + fora.x * rx * casca, cy + fora.y * ry * casca, cz + fora.z * rz * casca)
     geos.push(p)
+    // Ramo mais para dentro ou embaixo fica na sombra das outras folhas; cada um com um tom levemente próprio.
+    const dentro = THREE.MathUtils.smoothstep(casca, 0.7, 1.05)
+    const embaixo = THREE.MathUtils.smoothstep(fora.y, -0.9, 0.7)
+    tons.push((0.5 + 0.5 * embaixo) * (0.75 + 0.25 * dentro) * (0.88 + r() * 0.24))
   }
   const geo = mergeGeometries(geos)
   geos.forEach((x) => x.dispose())
@@ -1273,11 +1319,16 @@ function ramagem(g: THREE.Group, mat: Mat, r: () => number, cx: number, cy: numb
   const pos = geo.getAttribute('position')
   const nor = geo.getAttribute('normal')
   const v = new THREE.Vector3()
+  const cores = new Float32Array(pos.count * 3)
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i).sub(centro)
     v.set(v.x / rx, v.y / ry + 0.35, v.z / rz).normalize()
     nor.setXYZ(i, v.x, v.y, v.z)
+    // 4 vértices por ramo; a sombra puxa um pouco para o azul-esverdeado, o sol fica mais quente.
+    const k = tons[Math.floor(i / 4)] ?? 1
+    cores.set([k * (0.92 + 0.08 * k), k, k * (1.04 - 0.08 * k)], i * 3)
   }
+  geo.setAttribute('color', new THREE.BufferAttribute(cores, 3))
   const m = new THREE.Mesh(geo, mat)
   m.castShadow = true
   m.receiveShadow = true
@@ -1306,37 +1357,142 @@ function ondasAgua() {
   return ondas
 }
 
-/** Folha lanceolada, curvada para fora (comprimento no eixo +Y antes de girar). */
-function geometriaFolha(comp: number, larg: number) {
-  const forma = new THREE.Shape()
-  forma.moveTo(0, 0)
-  forma.bezierCurveTo(larg, comp * 0.25, larg * 0.9, comp * 0.7, 0, comp)
-  forma.bezierCurveTo(-larg * 0.9, comp * 0.7, -larg, comp * 0.25, 0, 0)
-  const geo = new THREE.ShapeGeometry(forma, 8)
-  const pos = geo.getAttribute('position')
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i) / comp
-    const x = pos.getX(i) / larg
-    // Curva para trás ao longo do comprimento e dobra no meio (nervura).
-    pos.setZ(i, -y * y * comp * 0.35 + Math.abs(x) * larg * 0.25)
+let desenhoFolha: { mapa: THREE.CanvasTexture; normal: THREE.Texture } | null = null
+/**
+ * Textura da folha longa (dracena, iúca): nervura central clara, nervuras paralelas finas, base mais pálida
+ * e amarelada, ponta mais escura e a borda com um filete claro. Em tons quase neutros: o verde vem do material.
+ */
+function texturaFolhaLonga() {
+  if (desenhoFolha) return desenhoFolha
+  const W = 128
+  const H = 512
+  const c = document.createElement('canvas')
+  c.width = W
+  c.height = H
+  const g = c.getContext('2d')!
+  // Ao longo da folha (v = 0 na base, embaixo do canvas): base clara amarelada, ponta mais escura.
+  const ao = g.createLinearGradient(0, H, 0, 0)
+  ao.addColorStop(0, '#e9ecc4')
+  ao.addColorStop(0.18, '#cfd8b0')
+  ao.addColorStop(0.6, '#b9c4a6')
+  ao.addColorStop(1, '#9fab90')
+  g.fillStyle = ao
+  g.fillRect(0, 0, W, H)
+  // Nervuras paralelas.
+  const r = sorteio(19)
+  for (let k = 0; k < 22; k++) {
+    const x = (k / 22) * W + r() * 2
+    g.strokeStyle = `rgba(${r() < 0.5 ? '255,255,235' : '40,55,30'},${0.06 + r() * 0.08})`
+    g.lineWidth = 1 + r() * 1.5
+    g.beginPath()
+    g.moveTo(x, H)
+    g.lineTo(W / 2 + (x - W / 2) * 0.35, 0)
+    g.stroke()
   }
+  // Manchas e riscos leves (folha de verdade não é lisa de fábrica).
+  for (let k = 0; k < 140; k++) {
+    g.fillStyle = `rgba(${r() < 0.6 ? '60,70,40' : '235,235,200'},${0.03 + r() * 0.07})`
+    g.beginPath()
+    g.ellipse(r() * W, r() * H, 1 + r() * 4, 3 + r() * 16, 0, 0, Math.PI * 2)
+    g.fill()
+  }
+  // Nervura central e o filete claro da borda.
+  const meio = g.createLinearGradient(W / 2 - 6, 0, W / 2 + 6, 0)
+  meio.addColorStop(0, 'rgba(240,245,210,0)')
+  meio.addColorStop(0.5, 'rgba(240,245,210,0.55)')
+  meio.addColorStop(1, 'rgba(240,245,210,0)')
+  g.fillStyle = meio
+  g.fillRect(W / 2 - 6, 0, 12, H)
+  g.fillStyle = 'rgba(230,236,190,0.35)'
+  g.fillRect(0, 0, 3, H)
+  g.fillRect(W - 3, 0, 3, H)
+  const mapa = new THREE.CanvasTexture(c)
+  mapa.colorSpace = THREE.SRGBColorSpace
+  mapa.anisotropy = 8
+  const normal = mapasDeRelevo(c, { forca: 0.8, aspereza: 0.5, suavizar: 1 }).normal
+  normal.repeat.set(1, 1)
+  desenhoFolha = { mapa, normal }
+  return desenhoFolha
+}
+
+/**
+ * Folha longa de verdade: faixa subdividida que afina até a ponta, dobrada em V na nervura, subindo e depois
+ * arqueando para fora com o peso (a ponta cai), com uma leve torção. Comprimento no +Y antes de girar.
+ * UV: u na largura, v no comprimento (para a textura da folha).
+ */
+function geometriaFolha(comp: number, larg: number, arco = 0.5, torcao = 0) {
+  const SEG = 18
+  const geo = new THREE.PlaneGeometry(1, 1, 2, SEG)
+  const pos = geo.getAttribute('position')
+  const cores = new Float32Array(pos.count * 3)
+  for (let i = 0; i < pos.count; i++) {
+    const u = pos.getX(i) * 2 // -1..1
+    const t = pos.getY(i) + 0.5 // 0 base .. 1 ponta
+    // Largura: estreita na base, cheia no primeiro terço, afinando até a ponta.
+    const w = larg * Math.min(1, 0.35 + t * 3) * Math.pow(1 - t, 0.65)
+    // Caminho da folha: sobe e arqueia para fora (z), a ponta caindo.
+    const ang = arco * t * t * 1.6
+    const y = comp * (t - arco * 0.45 * t * t * t)
+    const z = comp * arco * 0.55 * t * t
+    // Dobra em V na nervura e torção ao longo do comprimento.
+    const dobra = Math.abs(u) * w * 0.35
+    const giro = torcao * t
+    const x = u * w * Math.cos(giro)
+    pos.setXYZ(i, x, y - dobra * Math.sin(ang) * 0.3, z - dobra * Math.cos(ang) + u * w * Math.sin(giro))
+    // Base da folha na sombra das outras, ponta no sol.
+    const k = 0.55 + 0.45 * Math.min(1, t * 1.6)
+    cores.set([k, k, k], i * 3)
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cores, 3))
   geo.computeVertexNormals()
   return geo
 }
 
-/** Planta de folhas longas saindo do vaso, abertas em leque. */
+const folhasLongas = new Map<string, THREE.MeshStandardMaterial>()
+/** Material da folha longa: um pouco acetinado (folha de dracena tem brilho), as duas faces, com nervuras. */
+function folhaLongaMat(base: Mat, t: number) {
+  const cor = (base as THREE.MeshStandardMaterial).color.clone()
+  if (t > 0) cor.lerp(new THREE.Color('#a9bb5c'), t)
+  else cor.multiplyScalar(1 + t)
+  const chave = cor.getHexString()
+  let m = folhasLongas.get(chave)
+  if (!m) {
+    const tex = texturaFolhaLonga()
+    m = new THREE.MeshStandardMaterial({
+      color: cor,
+      map: tex.mapa,
+      normalMap: tex.normal,
+      roughness: 0.55,
+      envMapIntensity: 0.5,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+    })
+    m.normalScale.setScalar(0.5)
+    folhasLongas.set(chave, m)
+  }
+  return m
+}
+
+/** Planta de folhas longas saindo do vaso: as de dentro mais em pé, as de fora arqueando e caindo. */
 function folhas(g: THREE.Group, base: Mat, r: () => number, raio: number, y0: number, y1: number) {
   const altura = y1 - y0
-  const n = Math.round(26 + altura * 18)
+  const n = Math.round(30 + altura * 22)
+  const tons = [-0.3, -0.15, 0, 0.12, 0.25]
   for (let i = 0; i < n; i++) {
-    const comp = altura * (0.45 + r() * 0.5)
-    const folha = new THREE.Mesh(geometriaFolha(comp, Math.min(raio * 0.32, comp * 0.18)), folhagemMat(base, (r() - 0.55) * 0.4))
+    // 0 = miolo (folha nova, curta e em pé) .. 1 = de fora (longa, aberta e caída).
+    const fora = Math.sqrt(r())
+    const comp = altura * (0.5 + fora * 0.45 + (r() - 0.5) * 0.2)
+    const larg = Math.min(raio * 0.22, comp * 0.075) * (0.8 + r() * 0.4)
+    const arco = 0.15 + fora * 0.75 + r() * 0.15
+    const geo = geometriaFolha(comp, larg, arco, (r() - 0.5) * 1.2)
+    const folha = new THREE.Mesh(geo, folhaLongaMat(base, tons[Math.floor(r() * tons.length)] + (1 - fora) * 0.1))
     folha.castShadow = true
     folha.receiveShadow = true
-    const ang = (i / n) * Math.PI * 2 * 3.7 + r()
-    const abertura = 0.15 + r() * 0.75
-    folha.position.set(Math.cos(ang) * raio * 0.08, y0 + r() * altura * 0.15, Math.sin(ang) * raio * 0.08)
-    folha.rotation.set(0, -ang + Math.PI / 2, 0, 'YXZ')
+    const ang = r() * Math.PI * 2
+    const abertura = 0.05 + fora * 0.55 + r() * 0.12
+    folha.position.set(Math.cos(ang) * raio * 0.06, y0 + r() * altura * 0.06, Math.sin(ang) * raio * 0.06)
+    // A folha arqueia para +z (local): gira para o +z apontar para fora do centro.
+    folha.rotation.set(0, Math.PI / 2 - ang, 0, 'YXZ')
     folha.rotateX(abertura)
     g.add(folha)
   }
@@ -1476,7 +1632,9 @@ function fundir(g: THREE.Group) {
       return
     }
     let geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()
-    for (const nome of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(nome)) geo.deleteAttribute(nome)
+    // Cor por vértice só fica quando o material usa (a sombra de dentro dos ramos de folhas).
+    const manter = ['position', 'normal', 'uv', ...((m.material as THREE.MeshStandardMaterial).vertexColors ? ['color'] : [])]
+    for (const nome of Object.keys(geo.attributes)) if (!manter.includes(nome)) geo.deleteAttribute(nome)
     if (!geo.getAttribute('uv')) geo = projetarUV(geo)
     geo.applyMatrix4(m.matrixWorld)
     const chave = `${m.material.uuid}${m.castShadow}`
@@ -1568,7 +1726,7 @@ export function criarPeca(slug: string, medidas: Medidas, cores: Record<string, 
 
 /** Libera geometrias e materiais próprios da peça (as texturas ficam no cache). */
 export function descartarPeca(obj: THREE.Object3D) {
-  const fixosSet = new Set<Mat>([...Object.values(fixos), ...padroes.values()])
+  const fixosSet = new Set<Mat>([...Object.values(fixos), ...padroes.values(), ...folhasLongas.values(), ...(casca ? [casca] : [])])
   obj.traverse((o) => {
     const m = o as THREE.Mesh
     if (!m.isMesh) return

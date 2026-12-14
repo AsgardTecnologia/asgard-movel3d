@@ -11,9 +11,11 @@
   "parede-marmore": "marble_01",
   "parede-cimento": "concrete_wall_004",
   "parede-lisa": "white_plaster_02",
-  "grama": "leafy_grass",
+  "grama": "ambientCG Grass004 (CC0)",
   "movel-madeira": "oak_veneer_01",
-  "movel-tecido": "rough_linen"
+  "movel-tecido": "rough_linen",
+  "laje-seixo": "ambientCG Gravel023 (CC0)",
+  "casca": "ambientCG Bark012 (CC0), sem o musgo"
  },
  "metros": {
   "piso-madeira": [
@@ -57,8 +59,8 @@
    1.0
   ],
   "grama": [
-   2.0,
-   2.0
+   1.6,
+   1.6
   ],
   "movel-madeira": [
    1.83,
@@ -67,10 +69,23 @@
   "movel-tecido": [
    0.27,
    0.27
+  ],
+  "laje-seixo": [
+   1.5,
+   1.5
+  ],
+  "casca": [
+   0.8,
+   0.8
   ]
  },
  "ambiente": {
   "ambiente/interior.hdr": "lebombo (HDRI 1k)",
   "ambiente/paisagem.jpg": "kloofendal_48d_partly_cloudy (tonemapped, 4096x2048)"
+ },
+ "folhagem": {
+  "fonte": "ambientCG (CC0)",
+  "ramo": "LeafSet024 + LeafSet022, recortadas e montadas em ramos (tons de cinza + transparência)",
+  "ramo-miudo": "LeafSet024 + LeafSet022"
  }
 }

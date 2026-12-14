@@ -20,6 +20,8 @@ import { asperezaPiso, desenharPiso, tamanhoPiso } from './texturasPiso'
 import { desenharPapel, tamanhoPapel } from './texturasParede'
 import { desenhoReboco, mapasDeRelevo, type OpcoesRelevo } from './relevo'
 import { aoCarregarFoto, carregandoFotos, foto, fotoNaCor, fotosCarregadas, texturaFotoNaCor, type Foto } from './texturasFoto'
+import { placasComGrama, ripadoFoto } from './texturasCompostas'
+import { assarSuperficies } from './assarFachada'
 
 /** Relevo e brilho de cada revestimento de parede. */
 const relevoPapel: Record<string, OpcoesRelevo> = {
@@ -79,9 +81,13 @@ import {
 const M = 0.01
 const ESPESSURA = 12
 const RODAPE = 12
+/** Na fachada, até onde as peças podem ir além da casa (cm): dentro do gramado, que vai 12 m além. */
+const ALCANCE_TERRENO = 900
 /** Recuo da calçada em volta da casa, na fachada (cm). */
 const CALCADA = 160
 const FUNDO = '#e4ddd2'
+/** Tom médio do gramado (a foto mantém a variação dos fios em volta dele). */
+const COR_GRAMA = '#778e50'
 const CEU = '#dfe5e2'
 
 /** '3d': casa de bonecas vista de cima. 'dentro': na altura dos olhos, como quem está no cômodo. */
@@ -221,6 +227,106 @@ function expandir(pts: Ponto[], d: number, sentido: 1 | -1): Ponto[] {
   })
 }
 
+type Manchas = { seca: string; verde: string; chave: string }
+const MANCHAS_GRAMA: Manchas = { seca: 'vec3(1.14, 1.04, 0.78)', verde: 'vec3(0.84, 0.98, 0.9)', chave: 'grama' }
+/** Seixo do telhado: partes mais sujas (poeira, limo seco) e mais lavadas pela chuva. */
+const MANCHAS_SEIXO: Manchas = { seca: 'vec3(0.9, 0.87, 0.8)', verde: 'vec3(1.05, 1.05, 1.04)', chave: 'seixo' }
+
+/**
+ * Gramado sem a repetição da foto aparecendo: mistura a foto com ela mesma em outra escala e girada, trocando de
+ * uma para a outra em manchas grandes (ruído de baixa frequência calculado no shader).
+ */
+function semRepeticao<T extends THREE.MeshStandardMaterial>(m: T, manchas: Manchas = MANCHAS_GRAMA) {
+  m.onBeforeCompile = (s) => {
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+float ruidoGrama(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec2 uvB = mat2(0.8, -0.6, 0.6, 0.8) * vMapUv * 0.73 + vec2(0.37, 0.61);
+  float n = ruidoGrama(vMapUv * 0.35) * 0.65 + ruidoGrama(vMapUv * 1.1 + 7.0) * 0.35;
+  vec4 corMapa = mix(texture2D(map, vMapUv), texture2D(map, uvB), smoothstep(0.3, 0.7, n));
+  // Manchas mais secas e mais verdes, bem grandes, e um sombreado médio (gramado de verdade não é um tapete).
+  float seca = smoothstep(0.2, 0.8, ruidoGrama(vMapUv * 0.12 + 3.0));
+  corMapa.rgb *= mix(${manchas.seca}, ${manchas.verde}, seca);
+  corMapa.rgb *= 0.9 + 0.2 * ruidoGrama(vMapUv * 0.5 + 11.0);
+  diffuseColor *= corMapa;
+#endif`,
+      )
+  }
+  m.customProgramCacheKey = () => `sem-repeticao-${manchas.chave}`
+  return m
+}
+
+/**
+ * Parede de fora com o desgaste de casa de verdade (só na fachada, `uSujeira` = 1): respingo de terra e chuva no pé
+ * da parede, escorridos leves embaixo da laje e manchas grandes de tom. Calculado no shader pela posição no mundo.
+ */
+function comSujeira(m: THREE.MeshStandardMaterial) {
+  const sujeira = { value: 0 }
+  const topo = { value: 3 }
+  m.userData.sujeira = sujeira
+  m.userData.topo = topo
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uSujeira = sujeira
+    s.uniforms.uTopo = topo
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vMundo;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMundo = (modelMatrix * vec4(transformed, 1.0)).xyz;')
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uSujeira;
+uniform float uTopo;
+varying vec3 vMundo;
+float ruidoParede(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+if (uSujeira > 0.0) {
+  float u = vMundo.x + vMundo.z;
+  float h = vMundo.y;
+  // Respingo no pé da parede: faixa irregular de 20 a 45 cm, mais forte rente ao chão.
+  float altura = 0.2 + 0.25 * ruidoParede(vec2(u * 2.3, 0.0)) + 0.08 * ruidoParede(vec2(u * 17.0, 3.0));
+  float pe = 1.0 - smoothstep(0.0, altura, h);
+  pe *= 0.55 + 0.45 * ruidoParede(vec2(u * 9.0, h * 14.0));
+  // Escorridos finos descendo da laje.
+  float faixa = smoothstep(0.55, 0.9, ruidoParede(vec2(u * 7.0, 0.5)));
+  float escorre = faixa * smoothstep(uTopo - 1.4, uTopo, h) * (0.6 + 0.4 * ruidoParede(vec2(u * 30.0, h * 2.0)));
+  // Manchas grandes (sol e chuva não pegam igual na parede inteira).
+  float mancha = ruidoParede(vec2(u * 0.6, h * 0.9)) - 0.5;
+  vec3 terra = vec3(0.72, 0.66, 0.58);
+  diffuseColor.rgb *= mix(vec3(1.0), terra, clamp(pe * 0.55 + escorre * 0.18, 0.0, 1.0) * uSujeira);
+  diffuseColor.rgb *= 1.0 - mancha * 0.07 * uSujeira;
+}`,
+      )
+  }
+  m.customProgramCacheKey = () => 'parede-sujeira'
+  return m
+}
+
 const formaDe = (pts: Ponto[]) => new THREE.Shape(pts.map((p) => new THREE.Vector2(p.x * M, -p.y * M)))
 
 /**
@@ -339,8 +445,10 @@ export class CenaAmbiente {
   private envEstudio: THREE.Texture | null = null
   private envInterior: THREE.Texture | null = null
   private envExterior: THREE.Texture | null = null
-  private materialLaje = new THREE.MeshStandardMaterial({ color: '#ecebe7', roughness: 0.8 })
-  private materialGrama = new THREE.MeshStandardMaterial({ map: textura('grama', '#5f7f3e'), roughness: 1, vertexColors: true })
+  /** Laje da fachada: concreto em cima, platibanda rebocada e pintada nas bordas (grupos da ExtrudeGeometry). */
+  private materialLaje = semRepeticao(new THREE.MeshStandardMaterial({ color: '#b5b0a6', roughness: 0.95 }), MANCHAS_SEIXO)
+  private materialPlatibanda = new THREE.MeshStandardMaterial({ color: '#efede8', roughness: 0.95 })
+  private materialGrama = semRepeticao(new THREE.MeshStandardMaterial({ map: textura('grama', '#5f7f3e'), roughness: 1, vertexColors: true }))
   private sol: THREE.DirectionalLight
   private objetos = new Map<string, Objeto>()
   private geo: Geometria | null = null
@@ -367,6 +475,8 @@ export class CenaAmbiente {
   private acabamento: Acabamento | null = null
   private pisoAtual = ''
   private pisoComFoto = false
+  /** O piso atual são as placas com grama da fachada (mapas guardados em `texturasCompostas`). */
+  private pisoPlacas = false
   /** Quando uma foto de revestimento chega, troca o desenho pela foto. */
   private pararDeOuvirFotos = aoCarregarFoto(() => {
     // Várias fotos chegam quase juntas: remonta uma vez só.
@@ -492,6 +602,20 @@ export class CenaAmbiente {
       this.passeAO.blendIntensity = 0.9
       this.passeAO.updateGtaoMaterial({ radius: 0.35, distanceExponent: 1.4, thickness: 1.2, scale: 1.15, samples: 12, distanceFallOff: 1 })
       this.passeAO.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 })
+      // Folhas recortadas (alphaTest): o passe de normais do GTAO desenharia o quadrado inteiro de cada ramo e
+      // apagaria a sombra de contato da parede atrás dele (contorno claro em volta dos arbustos). Ficam de fora.
+      const passe = this.passeAO as unknown as { _overrideVisibility: () => void; _visibilityCache: THREE.Object3D[] }
+      const ocultarLinhas = passe._overrideVisibility.bind(passe)
+      passe._overrideVisibility = () => {
+        ocultarLinhas()
+        this.cena.traverse((o) => {
+          const m = o as THREE.Mesh
+          if (m.isMesh && m.visible && !Array.isArray(m.material) && m.material.alphaTest > 0) {
+            m.visible = false
+            passe._visibilityCache.push(m)
+          }
+        })
+      }
       this.composer.addPass(this.passeRender)
       this.composer.addPass(this.passeAO)
       this.composer.addPass(new OutputPass())
@@ -513,6 +637,8 @@ export class CenaAmbiente {
     this.geo = geometria(planta.cantos)
     this.portas = areasPortas(planta, this.geo)
     this.construirComodo()
+    // O piso da fachada (placas com grama) depende da planta.
+    if (this.acabamento) this.definirAcabamento(this.acabamento)
     if (primeira) this.centralizar()
     this.atualizarSituacoes()
   }
@@ -531,6 +657,8 @@ export class CenaAmbiente {
     this.janelasLuz = []
     const fachada = !!planta.fachada
     this.fundo.set(fachada || planta.grama ? CEU : FUNDO)
+    // Vista de fora, a casa por dentro é escura: o vidro mostra mais o reflexo do céu do que o piso lá dentro.
+    materialVidro.color.set(fachada ? '#98a3a4' : '#f4fbfb')
     this.aplicarFundo()
 
     // Na fachada o piso vira a calçada em volta da casa.
@@ -540,6 +668,8 @@ export class CenaAmbiente {
     piso.receiveShadow = true
     this.comodo.add(piso)
     this.malhaPiso = piso
+    // Na RA da fachada, a luz é assada nestas superfícies (ver assarFachada.ts).
+    piso.userData.assar = true
 
     if (fachada || planta.grama) {
       const c = caixa(geo.contorno)
@@ -568,12 +698,22 @@ export class CenaAmbiente {
     if (fachada) {
       const laje = new THREE.Mesh(
         new THREE.ExtrudeGeometry(formaDe(expandir(geo.contorno, 45, geo.sentido)), { depth: 0.22, bevelEnabled: false }),
-        this.materialLaje,
+        [this.materialLaje, this.materialPlatibanda],
       )
+      // Tampas da extrusão: a de baixo (beiral, visto da calçada) é rebocada, só a de cima leva o seixo.
+      const lajeGeo = laje.geometry as THREE.ExtrudeGeometry
+      const tampas = lajeGeo.groups.find((gr) => gr.materialIndex === 0)
+      if (tampas) {
+        const metade = tampas.count / 2
+        lajeGeo.groups = lajeGeo.groups.filter((gr) => gr !== tampas)
+        lajeGeo.addGroup(tampas.start, metade, 1)
+        lajeGeo.addGroup(tampas.start + metade, metade, 0)
+      }
       laje.rotation.x = -Math.PI / 2
       laje.position.y = planta.peDireito * M
       laje.castShadow = true
       laje.receiveShadow = true
+      laje.userData.assar = true
       this.comodo.add(laje)
     }
 
@@ -880,14 +1020,35 @@ export class CenaAmbiente {
 
   /** Grama e teto com a foto do material, quando já carregou. */
   private revestirGramaETeto() {
-    const grama = texturaFotoNaCor('grama', '#5f7d3d')
+    const grama = texturaFotoNaCor('grama', COR_GRAMA)
     if (grama && this.materialGrama.map !== grama.mapa) {
       // A grama usa UV em metros (ver `construirComodo`).
       this.materialGrama.map = grama.mapa
       this.materialGrama.normalMap = grama.foto.normal
-      this.materialGrama.roughnessMap = grama.foto.aspereza
+      // Grama é fosca: sem mapa de brilho (ele deixava pontos brilhando como água de longe, nas placas de vídeo
+      // de verdade) e com o relevo contido, que de longe vira cintilação.
+      this.materialGrama.roughnessMap = null
+      this.materialGrama.roughness = 1
+      this.materialGrama.envMapIntensity = 0.55
+      this.materialGrama.normalScale.setScalar(0.7)
       this.materialGrama.color.set('#ffffff')
       this.materialGrama.needsUpdate = true
+    }
+    // Laje da fachada: seixo rolado em cima (telhado plano impermeabilizado) e reboco pintado na platibanda
+    // (UV da extrusão já em metros).
+    const seixo = texturaFotoNaCor('laje-seixo', '#b3aea4')
+    if (seixo && this.materialLaje.map !== seixo.mapa) {
+      Object.assign(this.materialLaje, { map: seixo.mapa, normalMap: seixo.foto.normal, roughnessMap: seixo.foto.aspereza })
+      this.materialLaje.normalScale.setScalar(seixo.foto.config.relevo)
+      this.materialLaje.color.set('#ffffff')
+      this.materialLaje.needsUpdate = true
+    }
+    const reboco = texturaFotoNaCor('parede-lisa', '#efede8', 512)
+    if (reboco && this.materialPlatibanda.map !== reboco.mapa) {
+      Object.assign(this.materialPlatibanda, { map: reboco.mapa, normalMap: reboco.foto.normal, roughnessMap: reboco.foto.aspereza })
+      this.materialPlatibanda.normalScale.setScalar(reboco.foto.config.relevo)
+      this.materialPlatibanda.color.set('#ffffff')
+      this.materialPlatibanda.needsUpdate = true
     }
     const teto = texturaFotoNaCor('teto', '#f4f2ee', 512)
     if (teto && this.materialTeto.map !== teto.mapa) {
@@ -1014,7 +1175,7 @@ export class CenaAmbiente {
   private materialParede(parede: number) {
     let m = this.materiaisParede.get(parede)
     if (!m) {
-      m = new THREE.MeshStandardMaterial({ roughness: 0.95, emissive: '#c06a3f', emissiveIntensity: 0 })
+      m = comSujeira(new THREE.MeshStandardMaterial({ roughness: 0.95, emissive: '#c06a3f', emissiveIntensity: 0 }))
       // O realce da parede escolhida (emissive) é marcação de interface: a RA leva sem ele.
       m.userData.realce = true
       this.materiaisParede.set(parede, m)
@@ -1028,9 +1189,10 @@ export class CenaAmbiente {
     if (!m) return
     const cor = this.acabamento ? corDaParede(this.acabamento, parede) : '#f3eee6'
     const papel = this.acabamento ? papelDaParede(this.acabamento, parede) : 'lisa'
-    // Revestimento fotografado (quando já carregou), senão o desenhado em código.
-    const f = foto(`parede-${papel}`)
-    const mapa = f ? this.texturaFoto(f, cor) : papel === 'lisa' ? null : this.texturaPapel(papel, cor)
+    // Revestimento fotografado (quando já carregou), senão o desenhado em código. O ripado é montado com a foto da madeira.
+    const composta = papel === 'ripado' ? ripadoFoto(cor) : null
+    const f = composta ? null : foto(`parede-${papel}`)
+    const mapa = composta ? composta.mapa : f ? this.texturaFoto(f, cor) : papel === 'lisa' ? null : this.texturaPapel(papel, cor)
     // O papel já vem desenhado na cor da parede.
     m.color.set(mapa ? '#ffffff' : cor)
     if (m.map !== mapa) {
@@ -1039,7 +1201,12 @@ export class CenaAmbiente {
     }
     let normal: THREE.Texture
     let rugosidade: THREE.Texture
-    if (f) {
+    if (composta) {
+      normal = composta.normal
+      rugosidade = composta.rugosidade
+      m.normalScale.setScalar(composta.relevo)
+      m.roughness = composta.aspereza
+    } else if (f) {
       normal = f.normal
       rugosidade = f.aspereza
       normal.anisotropy = rugosidade.anisotropy = this.renderer.capabilities.getMaxAnisotropy()
@@ -1064,6 +1231,8 @@ export class CenaAmbiente {
       m.needsUpdate = true
     }
     m.emissiveIntensity = parede === this.paredeDestacada ? 0.28 : 0
+    m.userData.sujeira.value = this.planta?.fachada ? 1 : 0
+    m.userData.topo.value = (this.planta?.peDireito ?? 300) * M
   }
 
   /** Foto do revestimento retingida na cor (guardada junto com os papéis, e liberada do mesmo jeito). */
@@ -1101,6 +1270,7 @@ export class CenaAmbiente {
     for (const parede of this.materiaisParede.keys()) this.pintarParede(parede)
     // Libera os papéis que nenhuma parede usa mais.
     const emUso = new Set([...this.materiaisParede.values()].map((m) => m.map))
+    // (As montadas a partir das fotos ficam guardadas em `texturasCompostas`, fora desta lista.)
     for (const [chave, t] of this.texturasPapel)
       if (!emUso.has(t)) {
         t.dispose()
@@ -1110,29 +1280,46 @@ export class CenaAmbiente {
     this.atualizarRodapes()
     this.materialEsquadria.color.set(a.esquadrias)
     const porta = coresPorta.find((c) => c.hex === a.portas)
-    const madeira = porta?.textura ? textura(porta.textura, a.portas) : null
+    // Madeira fotografada (veio vertical, na escala real da folha da porta), senão o desenho.
+    const madeiraFoto = porta?.textura === 'madeira' ? texturaFotoNaCor('movel-madeira', a.portas) : null
+    const madeira = madeiraFoto?.mapa ?? (porta?.textura ? textura(porta.textura, a.portas) : null)
     this.materialPorta.color.set(madeira ? '#ffffff' : a.portas)
-    if (this.materialPorta.map !== madeira) {
+    const veio = madeiraFoto?.foto.normal ?? null
+    if (this.materialPorta.map !== madeira || this.materialPorta.normalMap !== veio) {
       this.materialPorta.map = madeira
+      this.materialPorta.normalMap = veio
+      this.materialPorta.normalScale.setScalar(0.6)
       this.materialPorta.needsUpdate = true
     }
 
+    // Na fachada, o cimento vira placas de concreto com grama nas juntas.
+    const placas = this.planta?.fachada && a.piso === 'cimento' ? placasComGrama(a.corPiso, COR_GRAMA) : null
     const fp = foto(`piso-${a.piso}`)
-    const piso = `${a.piso}${a.corPiso}${fp ? 'foto' : ''}`
+    const piso = `${a.piso}${a.corPiso}${fp ? 'foto' : ''}${placas ? 'placas' : ''}`
     if (piso === this.pisoAtual) return
     this.pisoAtual = piso
+    // Libera os mapas do piso anterior. Os das fotos e das placas são compartilhados: só os gerados aqui.
+    if (!this.pisoPlacas) this.materialPiso.map?.dispose()
+    if (!this.pisoComFoto && !this.pisoPlacas) {
+      this.materialPiso.normalMap?.dispose()
+      this.materialPiso.roughnessMap?.dispose()
+    }
+    this.pisoPlacas = !!placas
+    this.pisoComFoto = !!fp
+    if (placas) {
+      Object.assign(this.materialPiso, { map: placas.mapa, normalMap: placas.normal, roughnessMap: placas.rugosidade, roughness: placas.aspereza })
+      this.materialPiso.normalScale.setScalar(placas.relevo)
+      this.materialPiso.color.set('#ffffff')
+      this.materialPiso.clearcoat = 0
+      this.materialPiso.sheen = 0
+      this.materialPiso.needsUpdate = true
+      return
+    }
     const mapaPiso = new THREE.CanvasTexture(fp ? fotoNaCor(fp, a.corPiso) : desenharPiso(a.piso, a.corPiso))
     mapaPiso.colorSpace = THREE.SRGBColorSpace
     mapaPiso.wrapS = mapaPiso.wrapT = THREE.RepeatWrapping
     mapaPiso.repeat.setScalar(1 / (fp ? fp.config.metros : tamanhoPiso[a.piso]))
     mapaPiso.anisotropy = this.renderer.capabilities.getMaxAnisotropy()
-    this.materialPiso.map?.dispose()
-    // Os mapas das fotos são compartilhados: só libera os gerados a partir do desenho.
-    if (!this.pisoComFoto) {
-      this.materialPiso.normalMap?.dispose()
-      this.materialPiso.roughnessMap?.dispose()
-    }
-    this.pisoComFoto = !!fp
     this.materialPiso.map = mapaPiso
     if (fp) {
       fp.normal.anisotropy = fp.aspereza.anisotropy = mapaPiso.anisotropy
@@ -1329,7 +1516,14 @@ export class CenaAmbiente {
   /** O móvel cabe entre as paredes em (x, y). Antes de o modelo carregar não há medida para testar. */
   private cabe(o: Objeto, x: number, y: number) {
     const p = this.pegada(o, x, y)
-    return !p || !this.geo || !!this.planta?.fachada || cabeNasParedes(p, this.geo)
+    if (!p || !this.geo) return true
+    // Na fachada as paredes não limitam, mas a peça não sai do terreno (senão fica voando além do gramado).
+    if (this.planta?.fachada) {
+      const c = caixa(this.geo.contorno)
+      const r = Math.max(p.meiaL, p.meiaP)
+      return x - r >= c.x - ALCANCE_TERRENO && x + r <= c.x + c.largura + ALCANCE_TERRENO && y - r >= c.y - ALCANCE_TERRENO && y + r <= c.y + c.altura + ALCANCE_TERRENO
+    }
+    return cabeNasParedes(p, this.geo)
   }
 
   /** Anda de `de` em direção a `para` até onde as paredes deixam (`de` precisa caber). */
@@ -1366,6 +1560,13 @@ export class CenaAmbiente {
       o.grupo.position.x = p.x * M
       o.grupo.position.z = p.y * M
       this.cb.aoPosicionar(o.item.id, p.x, p.y)
+    }
+    // Fachada: peça que ficou fora do terreno (salva antes deste limite) volta para a beira dele.
+    if (this.planta?.fachada && this.geo && o.meia) {
+      const c = caixa(this.geo.contorno)
+      const r = Math.max(o.meia.l, o.meia.p)
+      const preso = (v: number, a: number, b: number) => Math.round(Math.min(b + ALCANCE_TERRENO - r, Math.max(a - ALCANCE_TERRENO + r, v)))
+      return mover({ x: preso(x, c.x, c.x + c.largura), y: preso(y, c.y, c.y + c.altura) })
     }
     // Começa de 1 cm: o arraste para rente à parede e o arredondamento ao salvar pode passar um pouquinho.
     for (let r = 1; r <= 150; r += r < 5 ? 1 : 5) {
@@ -1962,6 +2163,25 @@ export class CenaAmbiente {
         if (min < nivel.base - 0.05 || min >= nivel.base + nivel.altura - 0.05) filho.removeFromParent()
       }
 
+    // Fachada: gramado em volta da calçada e a luz do sol e do céu assada nas superfícies (na RA quem ilumina
+    // é o celular, com luz de estúdio: sem isso a casa vira maquete).
+    if (this.planta?.fachada && this.geo) {
+      const gramado = this.gramadoParaRA(this.geo, trocas)
+      if (gramado) raiz.add(gramado)
+      const alvos: THREE.Mesh[] = []
+      raiz.traverse((n) => {
+        if ((n as THREE.Mesh).isMesh && n.userData.assar) alvos.push(n as THREE.Mesh)
+      })
+      const daTela = new Map([...trocas.materiais].map(([tela, ra]) => [ra, tela]))
+      try {
+        assarSuperficies(this.renderer, raiz, alvos, (m) => daTela.get(m) ?? m, leve() ? 3072 : 4096)
+      } catch (e) {
+        // Sem a luz assada a RA continua funcionando (como antes).
+        console.warn('Luz assada da RA falhou', e)
+      }
+    }
+    raiz.traverse((n) => delete n.userData.assar)
+
     const c = new THREE.Box3().setFromObject(raiz)
     raiz.position.set(-(c.min.x + c.max.x) / 2, -nivel.base, -(c.min.z + c.max.z) / 2)
     const embrulho = new THREE.Group()
@@ -1969,6 +2189,38 @@ export class CenaAmbiente {
     embrulho.add(raiz)
     embrulho.updateMatrixWorld(true)
     return embrulho
+  }
+
+  /**
+   * Gramado da RA: uma faixa de ~2,6 m em volta da calçada, com a borda irregular (canteiro), para a casa não
+   * ficar solta em cima do chão de verdade. Na tela o gramado é "infinito" e não vai para a RA.
+   */
+  private gramadoParaRA(geo: Geometria, trocas: Trocas) {
+    // Sem a foto da grama ainda, fica sem o gramado (a RA espera as fotos antes; é só por garantia).
+    if (!texturaFotoNaCor('grama', COR_GRAMA)) return null
+    const calcada = expandir(geo.contorno, CALCADA, geo.sentido)
+    const c = caixa(calcada)
+    const cx = c.x + c.largura / 2
+    const cy = c.y + c.altura / 2
+    const a = c.largura / 2 + 260
+    const b = c.altura / 2 + 260
+    const borda: Ponto[] = []
+    for (let i = 0; i < 160; i++) {
+      const t = (i / 160) * Math.PI * 2
+      const [co, se] = [Math.cos(t), Math.sin(t)]
+      // Retângulo de cantos bem arredondados (superelipse), com a borda ondulando um pouco.
+      const r = (Math.abs(co) ** 6 / a ** 6 + Math.abs(se) ** 6 / b ** 6) ** (-1 / 6)
+      const onda = 1 + 0.03 * Math.sin(t * 5 + 1) + 0.02 * Math.sin(t * 13 + 2)
+      borda.push({ x: cx + co * r * onda, y: cy + se * r * onda })
+    }
+    const forma = formaDe(borda)
+    forma.holes.push(new THREE.Path(formaDe(calcada).getPoints()))
+    const malha = new THREE.Mesh(new THREE.ShapeGeometry(forma), materialParaRA(this.materialGrama, trocas))
+    malha.rotation.x = -Math.PI / 2
+    malha.position.y = -0.003
+    malha.receiveShadow = true
+    malha.userData.assar = true
+    return malha
   }
 
   destruir() {
@@ -2139,7 +2391,8 @@ function copiarParaRA(obj: THREE.Object3D, trocas: Trocas): THREE.Object3D | nul
     copia = obj.clone(false)
   }
   // O userData iria para o arquivo como "extras".
-  copia.userData = {}
+  // Só a marca das superfícies que levam a luz assada (paredes, piso, laje), tirada depois de assar.
+  copia.userData = dados.assar || dados.parede != null ? { assar: true } : {}
   copia.name = obj.name
   if (dados.casinha) {
     copia.visible = true

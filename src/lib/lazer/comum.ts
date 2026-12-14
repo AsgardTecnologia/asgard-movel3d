@@ -36,6 +36,8 @@ export type Detalhe = {
   furos?: (c: Ctx) => [number, number][][]
   /** Monta o espaço (paredes próprias, revestimentos, móveis, objetos). */
   montar: (c: Ctx) => void
+  /** Modelos .glb de bellverMoveis que o espaço usa (baixados antes de montar). */
+  modelos?: string[]
   /** Vãos da fachada/paredes deste espaço do pavilhão (no lugar dos padrões), em coordenadas do pavilhão. */
   vaos?: Vao[]
   /** Área do espaço (planta, m), no lugar do recorte padrão da lista de ambientes. */

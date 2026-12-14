@@ -118,7 +118,7 @@ const prontos: Omit<AmbientePronto, 'foto'>[] = [
       porParede: { 2: '#9a6b45', 3: '#a59d90' },
       papelPorParede: { 2: 'ripado', 3: 'pedra' },
       piso: 'cimento',
-      corPiso: '#c9c4bb',
+      corPiso: '#9a968f',
       esquadrias: '#232325',
       portas: '#b5895c',
     },
